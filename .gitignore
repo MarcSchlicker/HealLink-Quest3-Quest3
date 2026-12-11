@@ -5,6 +5,9 @@
 [Bb]uilds/
 [Ll]ogs/
 [Uu]ser[Ss]ettings/
+Assets/_Recovery/
+_Recovery.meta
+UpgradeLog.htm
 
 *.csproj
 *.sln

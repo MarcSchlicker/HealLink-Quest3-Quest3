@@ -34,7 +34,7 @@ public sealed class QuestQuestApp : MonoBehaviour
     public bool PeerSupportsHeadsetView => discovery?.Peer?.headsetViewVersion == 1;
     public string PeerInstanceId => discovery?.Peer?.instanceId;
     public int PeerHeadsetViewPort => discovery?.Peer?.headsetViewPort ?? 0;
-    [SerializeField] private bool enableLegacyDepthTools;
+    //[SerializeField] private bool enableLegacyDepthTools;
     private Camera xrCamera;
     private Transform cameraTransform;
     private QuestRole selectedRole = QuestRole.None;
@@ -46,14 +46,17 @@ public sealed class QuestQuestApp : MonoBehaviour
     public QuestRelayTransport Relay { get; private set; }
     public bool RoleStarted => selectedRole != QuestRole.None;
     public bool MicrophonePermissionPending => voiceChat != null && voiceChat.PermissionPending;
-    private QuestDepthSource depthSource;
-    private QuestPointCloudSender pointCloudSender;
-    private QuestPointCloudReceiver pointCloudReceiver;
-    private QuestAnnotationEndpoint annotations;
-    private QuestPointCloudInteraction expertInteraction;
+    //private QuestDepthSource depthSource;
+    //private QuestPointCloudSender pointCloudSender;
+    //private QuestPointCloudReceiver pointCloudReceiver;
+    //private QuestAnnotationEndpoint annotations;
+    private QuestDataChannel channel;
+    //private QuestPointCloudInteraction expertInteraction;
     private QuestVoiceChat voiceChat;
     [SerializeField] private TextMesh statusText;
     [SerializeField] private GameObject roleSelectionRoot;
+    private PassthroughFrameSender videoSender;
+    private PassthroughFrameReceiver videoReceiver;
 
     private void Awake()
     {
@@ -79,7 +82,7 @@ public sealed class QuestQuestApp : MonoBehaviour
 
     private void Update()
     {
-        if (GetComponent<SoloQuestTest>() == null && OVRInput.GetDown(OVRInput.Button.Two))
+        if (/*GetComponent<SoloQuestTest>() == null &&*/ OVRInput.GetDown(OVRInput.Button.Two))
         {
             SceneManager.LoadScene("QuestQuest");
             return;
@@ -125,6 +128,11 @@ public sealed class QuestQuestApp : MonoBehaviour
             statusText.text = "Relay configuration invalid. Check relay.json.";
             return;
         }
+        videoSender = FindObjectOfType<PassthroughFrameSender>(true);
+        videoReceiver = FindObjectOfType<PassthroughFrameReceiver>(true);
+        if (videoSender != null) videoSender.app = this;
+        if (videoReceiver != null) videoReceiver.app = this;
+
         if (settings.enabled)
         {
             Relay = gameObject.AddComponent<QuestRelayTransport>();
@@ -132,35 +140,33 @@ public sealed class QuestQuestApp : MonoBehaviour
         }
         else
         {
+            int videoPort = videoReceiver != null ? videoReceiver.listenPort : 5091;
             discovery = gameObject.AddComponent<QuestDiscovery>();
-            discovery.Configure(role, discoveryPort, pointCloudPort, annotationPort, audioPort,
-                GetComponent<QuestCameraStream>()?.port ?? 5091);
+            discovery.Configure(role, discoveryPort, pointCloudPort, annotationPort, audioPort, videoPort);
         }
 
-        annotations = gameObject.AddComponent<QuestAnnotationEndpoint>();
-        annotations.Configure(role, annotationPort, cameraTransform, null, Relay);
+
+        channel = gameObject.AddComponent<QuestDataChannel>();
+        channel.Configure(annotationPort, Relay);
 
         voiceChat = gameObject.AddComponent<QuestVoiceChat>();
         voiceChat.Configure(audioPort, true, Relay);
 
-        if (Relay == null && enableLegacyDepthTools && role == QuestRole.Trainee)
+        if (role == QuestRole.Expert)
         {
-            depthSource = gameObject.AddComponent<QuestDepthSource>();
-            depthSource.referenceCamera = cameraTransform;
-
-            pointCloudSender = gameObject.AddComponent<QuestPointCloudSender>();
-            pointCloudSender.Configure(depthSource, discovery, pointCloudPort);
+            var handSender = FindObjectOfType<QuestHandDataSender>(true);
+            if (handSender != null) handSender.externalSend = channel.Send;
+            else Debug.LogError("Expert scene is missing QuestHandDataSender");
         }
-        else if (Relay == null && enableLegacyDepthTools)
+        else
         {
-            pointCloudReceiver = gameObject.AddComponent<QuestPointCloudReceiver>();
-            pointCloudReceiver.Configure(cameraTransform, pointCloudPort);
-
-            expertInteraction = gameObject.AddComponent<QuestPointCloudInteraction>();
-            expertInteraction.Configure(pointCloudReceiver, annotations, cameraTransform);
-
-            annotations.SetExpertCloud(pointCloudReceiver);
+            var handReceiver = FindObjectOfType<QuestHandDataReceiver>(true);
+            if (handReceiver != null) channel.PacketReceived += handReceiver.EnqueueExternalPacket;
+            else Debug.LogError("Trainee scene is missing QuestHandDataReceiver");
         }
+
+        //voiceChat = gameObject.AddComponent<QuestVoiceChat>();
+        //voiceChat.Configure(audioPort, true, Relay);
 
         UpdateStatusText();
     }
@@ -169,9 +175,9 @@ public sealed class QuestQuestApp : MonoBehaviour
     {
         if (Relay != null) return;
         QuestPeer peer = discovery != null ? discovery.Peer : null;
-        if (annotations != null)
+        if (channel != null)
         {
-            annotations.SetRemote(peer != null ? peer.host : null, peer != null ? peer.annotationPort : 0, peer != null && peer.supportsHands);
+            channel.SetRemote(peer != null ? peer.host : null, peer != null ? peer.annotationPort : 0, peer != null && peer.supportsHands);
         }
 
         if (voiceChat != null)
@@ -191,14 +197,21 @@ public sealed class QuestQuestApp : MonoBehaviour
         string peerText = Relay != null ? Relay.Status : discovery != null && discovery.Peer != null
             ? "Connected to " + discovery.Peer.role
             : "Waiting for the other Quest";
-        var video = GetComponent<QuestCameraStream>();
-        bool viewing = selectedRole == QuestRole.Expert && video != null && video.HasRecentFrame;
+
+        bool sharing = videoSender != null && videoSender.IsSharing;
+        bool viewing = selectedRole == QuestRole.Expert && videoReceiver != null && videoReceiver.HasRecentFrame;
         statusText.gameObject.SetActive(!viewing);
-        statusText.text = video != null && video.IsSharing
-            ? "Sharing headset view"
-            : roleText + "\n" + peerText + (video != null ? "\n" + video.Status : "");
-        if (voiceChat != null && (video == null || !video.IsSharing))
-            statusText.text += "\n" + voiceChat.Status;
+        statusText.text = sharing ? "Sharing headset view" : roleText + "\n" + peerText;
+        if (voiceChat != null && !sharing) statusText.text += "\n" + voiceChat.Status;
+
+        //var video = GetComponent<QuestCameraStream>();
+        //bool viewing = selectedRole == QuestRole.Expert && video != null && video.HasRecentFrame;
+        //statusText.gameObject.SetActive(!viewing);
+        //statusText.text = video != null && video.IsSharing
+        //    ? "Sharing headset view"
+        //    : roleText + "\n" + peerText + (video != null ? "\n" + video.Status : "");
+        //if (voiceChat != null && (video == null || !video.IsSharing))
+        //    statusText.text += "\n" + voiceChat.Status;
     }
 
     private void EnsureQuestRig()
@@ -257,9 +270,11 @@ public sealed class QuestQuestApp : MonoBehaviour
 
         if (statusText != null)
         {
-            var video = GetComponent<QuestCameraStream>();
-            Vector3 offset = video != null && video.IsSharing
-                ? new Vector3(-.3f, .35f, 1.1f) : new Vector3(0f, -.58f, 1.25f);
+            //var video = GetComponent<QuestCameraStream>();
+            bool sharing = videoSender != null && videoSender.IsSharing;
+            Vector3 offset = sharing ? new Vector3(-.3f, .35f, 1.1f) : new Vector3(0f, -.58f, 1.25f);
+            //Vector3 offset = video != null && video.IsSharing
+            //    ? new Vector3(-.3f, .35f, 1.1f) : new Vector3(0f, -.58f, 1.25f);
             statusText.transform.position = cameraTransform.TransformPoint(offset);
             statusText.transform.rotation = Quaternion.LookRotation(statusText.transform.position - cameraTransform.position, cameraTransform.up);
         }
@@ -1057,985 +1072,1299 @@ internal sealed class QuestPeer
     public int headsetViewPort;
 }
 
-internal sealed class QuestDepthSource : MonoBehaviour
+//internal sealed class QuestDepthSource : MonoBehaviour
+//{
+//    public Transform referenceCamera;
+//    public Texture depthTextureOverride;
+//    public int stride = 8;
+//    public int maxPoints = 2200;
+//    public float minDepthMeters = 0.18f;
+//    public float maxDepthMeters = 5.5f;
+//    public bool depthIsForwardDistance = true;
+
+//    private readonly List<DepthPoint> points = new List<DepthPoint>(2400);
+//    private readonly string[] textureNames =
+//    {
+//        "_EnvironmentDepthTexture",
+//        "_EnvironmentDepthTextureLeft",
+//        "_EnvironmentDepthTextureRight",
+//        "_EnvironmentDepth",
+//        "_SceneDepthTexture",
+//        "_DepthTexture",
+//        "_CameraDepthTexture"
+//    };
+
+//    private Texture2D readableTexture;
+//    private Color[] pixels;
+//    private int width;
+//    private int height;
+//    private float nextUpdateTime;
+//    private float nextSourceSearchTime;
+//    private Texture depthTexture;
+
+//    public bool HasDepthFrame { get; private set; }
+//    public Vector3 RelativeHeadPosition { get; private set; }
+//    public Quaternion RelativeHeadRotation { get; private set; } = Quaternion.identity;
+
+//    private Vector3 startPosition;
+//    private Quaternion startRotation = Quaternion.identity;
+//    private bool hasStartPose;
+
+//    private void OnEnable()
+//    {
+//        EnsureEnvironmentDepthRuntime();
+//    }
+
+//    private void Update()
+//    {
+//        if (referenceCamera == null && Camera.main != null)
+//        {
+//            referenceCamera = Camera.main.transform;
+//        }
+
+//        UpdateHeadDelta();
+//        if (Time.unscaledTime >= nextUpdateTime)
+//        {
+//            nextUpdateTime = Time.unscaledTime + 0.1f;
+//            UpdateDepthFrame();
+//        }
+//    }
+
+//    public IReadOnlyList<DepthPoint> GetPoints()
+//    {
+//        return points;
+//    }
+
+//    public bool TryProjectWorldPoint(Vector3 worldPoint, out Vector3 localDepthPoint)
+//    {
+//        localDepthPoint = Vector3.zero;
+//        if (!HasDepthFrame || referenceCamera == null)
+//        {
+//            return false;
+//        }
+
+//        Vector3 local = referenceCamera.InverseTransformPoint(worldPoint);
+//        if (local.z <= 0.001f)
+//        {
+//            return false;
+//        }
+
+//        Vector2 uv = LocalDirectionToUv(local.normalized);
+//        float depth;
+//        if (!TrySampleDepth(uv, out depth))
+//        {
+//            return false;
+//        }
+
+//        Vector3 direction = local.normalized;
+//        float distance = depthIsForwardDistance ? depth / Mathf.Max(0.0001f, direction.z) : depth;
+//        localDepthPoint = direction * distance;
+//        return IsFinite(localDepthPoint);
+//    }
+
+//    private void UpdateDepthFrame()
+//    {
+//        Texture source = ResolveDepthTexture();
+//        if (source == null || !CopyDepthTexture(source))
+//        {
+//            HasDepthFrame = false;
+//            points.Clear();
+//            return;
+//        }
+
+//        points.Clear();
+//        int safeStride = Mathf.Max(1, stride);
+//        for (int y = 0; y < height; y += safeStride)
+//        {
+//            for (int x = 0; x < width; x += safeStride)
+//            {
+//                float depth;
+//                Vector2 uv = new Vector2((x + 0.5f) / width, (y + 0.5f) / height);
+//                if (!TrySampleDepth(uv, out depth))
+//                {
+//                    continue;
+//                }
+
+//                Vector3 local = UvToLocalPoint(uv, depth);
+//                if (!IsFinite(local))
+//                {
+//                    continue;
+//                }
+
+//                float t = Mathf.InverseLerp(minDepthMeters, maxDepthMeters, depth);
+//                points.Add(new DepthPoint
+//                {
+//                    localPosition = local,
+//                    color = Color32.Lerp(new Color32(255, 56, 36, 255), new Color32(44, 185, 255, 255), t)
+//                });
+
+//                if (points.Count >= maxPoints)
+//                {
+//                    HasDepthFrame = true;
+//                    return;
+//                }
+//            }
+//        }
+
+//        HasDepthFrame = points.Count > 0;
+//    }
+
+//    private Texture ResolveDepthTexture()
+//    {
+//        if (depthTextureOverride != null)
+//        {
+//            return depthTextureOverride;
+//        }
+
+//        if (depthTexture != null)
+//        {
+//            return depthTexture;
+//        }
+
+//        if (Time.unscaledTime < nextSourceSearchTime)
+//        {
+//            return null;
+//        }
+
+//        nextSourceSearchTime = Time.unscaledTime + 1f;
+//        for (int i = 0; i < textureNames.Length; i++)
+//        {
+//            Texture texture = Shader.GetGlobalTexture(textureNames[i]);
+//            if (texture != null)
+//            {
+//                depthTexture = texture;
+//                return depthTexture;
+//            }
+//        }
+
+//        depthTexture = FindDepthTextureOnSceneComponents();
+//        return depthTexture;
+//    }
+
+//    private Texture FindDepthTextureOnSceneComponents()
+//    {
+//        MonoBehaviour[] behaviours = Resources.FindObjectsOfTypeAll<MonoBehaviour>();
+//        for (int i = 0; i < behaviours.Length; i++)
+//        {
+//            MonoBehaviour behaviour = behaviours[i];
+//            if (behaviour == null || !behaviour.gameObject.scene.IsValid())
+//            {
+//                continue;
+//            }
+
+//            Type type = behaviour.GetType();
+//            string typeName = type.Name.ToLowerInvariant();
+//            if (!typeName.Contains("depth") && !typeName.Contains("environment"))
+//            {
+//                continue;
+//            }
+
+//            Texture texture = ReadTextureMember(behaviour, type);
+//            if (texture != null)
+//            {
+//                return texture;
+//            }
+//        }
+
+//        return null;
+//    }
+
+//    private static Texture ReadTextureMember(object target, Type type)
+//    {
+//        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+//        FieldInfo[] fields = type.GetFields(flags);
+//        for (int i = 0; i < fields.Length; i++)
+//        {
+//            if (typeof(Texture).IsAssignableFrom(fields[i].FieldType))
+//            {
+//                Texture texture = fields[i].GetValue(target) as Texture;
+//                if (texture != null)
+//                {
+//                    return texture;
+//                }
+//            }
+//        }
+
+//        PropertyInfo[] properties = type.GetProperties(flags);
+//        for (int i = 0; i < properties.Length; i++)
+//        {
+//            if (properties[i].CanRead &&
+//                properties[i].GetIndexParameters().Length == 0 &&
+//                typeof(Texture).IsAssignableFrom(properties[i].PropertyType))
+//            {
+//                try
+//                {
+//                    Texture texture = properties[i].GetValue(target, null) as Texture;
+//                    if (texture != null)
+//                    {
+//                        return texture;
+//                    }
+//                }
+//                catch
+//                {
+//                }
+//            }
+//        }
+
+//        return null;
+//    }
+
+//    private bool CopyDepthTexture(Texture source)
+//    {
+//        if (source.width <= 0 || source.height <= 0)
+//        {
+//            return false;
+//        }
+
+//        if (readableTexture == null || readableTexture.width != source.width || readableTexture.height != source.height)
+//        {
+//            if (readableTexture != null)
+//            {
+//                Destroy(readableTexture);
+//            }
+
+//            readableTexture = new Texture2D(source.width, source.height, TextureFormat.RGBAFloat, false, true);
+//        }
+
+//        RenderTexture previous = RenderTexture.active;
+//        RenderTexture temp = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+//        try
+//        {
+//            Graphics.Blit(source, temp);
+//            RenderTexture.active = temp;
+//            readableTexture.ReadPixels(new Rect(0, 0, source.width, source.height), 0, 0, false);
+//            readableTexture.Apply(false, false);
+//            pixels = readableTexture.GetPixels();
+//            width = source.width;
+//            height = source.height;
+//            return pixels != null && pixels.Length == width * height;
+//        }
+//        catch
+//        {
+//            return false;
+//        }
+//        finally
+//        {
+//            RenderTexture.active = previous;
+//            RenderTexture.ReleaseTemporary(temp);
+//        }
+//    }
+
+//    private bool TrySampleDepth(Vector2 uv, out float depth)
+//    {
+//        depth = 0f;
+//        if (pixels == null || width <= 0 || height <= 0)
+//        {
+//            return false;
+//        }
+
+//        int x = Mathf.Clamp(Mathf.RoundToInt(Mathf.Clamp01(uv.x) * (width - 1)), 0, width - 1);
+//        int y = Mathf.Clamp(Mathf.RoundToInt(Mathf.Clamp01(uv.y) * (height - 1)), 0, height - 1);
+//        Color c = pixels[y * width + x];
+//        depth = c.r;
+//        return depth >= minDepthMeters && depth <= maxDepthMeters && IsFinite(depth);
+//    }
+
+//    private Vector3 UvToLocalPoint(Vector2 uv, float depth)
+//    {
+//        Camera camera = referenceCamera != null ? referenceCamera.GetComponent<Camera>() : null;
+//        Vector3 direction;
+//        if (camera != null)
+//        {
+//            direction = referenceCamera.InverseTransformDirection(camera.ViewportPointToRay(new Vector3(uv.x, uv.y, 0f)).direction).normalized;
+//        }
+//        else
+//        {
+//            direction = UvToDirection(uv);
+//        }
+
+//        float distance = depthIsForwardDistance ? depth / Mathf.Max(0.0001f, direction.z) : depth;
+//        return direction * distance;
+//    }
+
+//    private Vector2 LocalDirectionToUv(Vector3 direction)
+//    {
+//        Camera camera = referenceCamera != null ? referenceCamera.GetComponent<Camera>() : null;
+//        if (camera != null)
+//        {
+//            Vector3 worldPoint = referenceCamera.TransformPoint(direction);
+//            Vector3 viewport = camera.WorldToViewportPoint(worldPoint);
+//            return new Vector2(viewport.x, viewport.y);
+//        }
+
+//        float tanX = Mathf.Tan(90f * Mathf.Deg2Rad * 0.5f);
+//        float tanY = Mathf.Tan(70f * Mathf.Deg2Rad * 0.5f);
+//        return new Vector2(
+//            0.5f + (direction.x / Mathf.Max(0.0001f, direction.z)) / tanX * 0.5f,
+//            0.5f + (direction.y / Mathf.Max(0.0001f, direction.z)) / tanY * 0.5f);
+//    }
+
+//    private static Vector3 UvToDirection(Vector2 uv)
+//    {
+//        float x = (uv.x - 0.5f) * 2f * Mathf.Tan(90f * Mathf.Deg2Rad * 0.5f);
+//        float y = (uv.y - 0.5f) * 2f * Mathf.Tan(70f * Mathf.Deg2Rad * 0.5f);
+//        return new Vector3(x, y, 1f).normalized;
+//    }
+
+//    private void UpdateHeadDelta()
+//    {
+//        if (referenceCamera == null)
+//        {
+//            return;
+//        }
+
+//        if (!hasStartPose)
+//        {
+//            hasStartPose = true;
+//            startPosition = referenceCamera.position;
+//            startRotation = referenceCamera.rotation;
+//        }
+
+//        RelativeHeadRotation = Quaternion.Inverse(startRotation) * referenceCamera.rotation;
+//        RelativeHeadPosition = Quaternion.Inverse(startRotation) * (referenceCamera.position - startPosition);
+//    }
+
+//    private void EnsureEnvironmentDepthRuntime()
+//    {
+//        string[] typeNames =
+//        {
+//            "EnvironmentDepthManager",
+//            "EnvironmentDepthTextureProvider",
+//            "Meta.XR.EnvironmentDepth.EnvironmentDepthManager",
+//            "Meta.XR.EnvironmentDepth.EnvironmentDepthTextureProvider",
+//            "Meta.XR.Depth.EnvironmentDepthManager",
+//            "Meta.XR.Depth.EnvironmentDepthTextureProvider"
+//        };
+
+//        for (int i = 0; i < typeNames.Length; i++)
+//        {
+//            Type type = FindType(typeNames[i]);
+//            if (type == null || !typeof(Component).IsAssignableFrom(type) || GetComponent(type) != null)
+//            {
+//                continue;
+//            }
+
+//            Component component = gameObject.AddComponent(type);
+//            EnableBoolMember(component, "enableEnvironmentDepth");
+//            EnableBoolMember(component, "environmentDepthEnabled");
+//            EnableBoolMember(component, "enableDepth");
+//            EnableBoolMember(component, "useEnvironmentDepth");
+//            break;
+//        }
+//    }
+
+//    private static void EnableBoolMember(object target, string name)
+//    {
+//        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+//        Type type = target.GetType();
+//        FieldInfo field = type.GetField(name, flags);
+//        if (field != null && field.FieldType == typeof(bool))
+//        {
+//            field.SetValue(target, true);
+//        }
+
+//        PropertyInfo property = type.GetProperty(name, flags);
+//        if (property != null && property.CanWrite && property.PropertyType == typeof(bool))
+//        {
+//            property.SetValue(target, true, null);
+//        }
+//    }
+
+//    private static Type FindType(string fullOrShortName)
+//    {
+//        Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+//        for (int i = 0; i < assemblies.Length; i++)
+//        {
+//            Type exact = assemblies[i].GetType(fullOrShortName);
+//            if (exact != null)
+//            {
+//                return exact;
+//            }
+
+//            Type[] types;
+//            try
+//            {
+//                types = assemblies[i].GetTypes();
+//            }
+//            catch
+//            {
+//                continue;
+//            }
+
+//            for (int j = 0; j < types.Length; j++)
+//            {
+//                if (types[j] != null && types[j].Name == fullOrShortName)
+//                {
+//                    return types[j];
+//                }
+//            }
+//        }
+
+//        return null;
+//    }
+
+//    private static bool IsFinite(float value)
+//    {
+//        return !float.IsNaN(value) && !float.IsInfinity(value);
+//    }
+
+//    private static bool IsFinite(Vector3 value)
+//    {
+//        return IsFinite(value.x) && IsFinite(value.y) && IsFinite(value.z);
+//    }
+//}
+
+//internal struct DepthPoint
+//{
+//    public Vector3 localPosition;
+//    public Color32 color;
+//}
+
+//internal sealed class QuestPointCloudSender : MonoBehaviour
+//{
+//    private QuestDepthSource depthSource;
+//    private QuestDiscovery discovery;
+//    private UdpClient socket;
+//    private IPEndPoint endpoint;
+//    private int pointCloudPort;
+//    private int sequence;
+//    private float nextSendTime;
+
+//    public void Configure(QuestDepthSource source, QuestDiscovery networkDiscovery, int port)
+//    {
+//        depthSource = source;
+//        discovery = networkDiscovery;
+//        pointCloudPort = port;
+//        socket = new UdpClient();
+//    }
+
+//    private void OnDisable()
+//    {
+//        if (socket != null)
+//        {
+//            socket.Close();
+//            socket = null;
+//        }
+//    }
+
+//    private void Update()
+//    {
+//        if (socket == null || depthSource == null || !depthSource.HasDepthFrame || Time.unscaledTime < nextSendTime)
+//        {
+//            return;
+//        }
+
+//        nextSendTime = Time.unscaledTime + 0.1f;
+//        if (discovery == null || discovery.Peer == null || discovery.Peer.role != QuestRole.Expert)
+//        {
+//            return;
+//        }
+
+//        endpoint = new IPEndPoint(IPAddress.Parse(discovery.Peer.host), discovery.Peer.pointCloudPort);
+//        SendPointCloud();
+//    }
+
+//    private void SendPointCloud()
+//    {
+//        IReadOnlyList<DepthPoint> points = depthSource.GetPoints();
+//        if (points.Count == 0)
+//        {
+//            return;
+//        }
+
+//        sequence++;
+//        int maxPerPacket = 900;
+//        int chunks = Mathf.CeilToInt(points.Count / (float)maxPerPacket);
+//        for (int chunk = 0; chunk < chunks; chunk++)
+//        {
+//            int start = chunk * maxPerPacket;
+//            int count = Mathf.Min(maxPerPacket, points.Count - start);
+//            byte[] packet = BuildPacket(points, start, count, chunk, chunks);
+//            socket.Send(packet, packet.Length, endpoint);
+//        }
+//    }
+
+//    private byte[] BuildPacket(IReadOnlyList<DepthPoint> points, int start, int count, int chunk, int chunks)
+//    {
+//        using (MemoryStream stream = new MemoryStream(64 + count * 10))
+//        using (BinaryWriter writer = new BinaryWriter(stream))
+//        {
+//            writer.Write((byte)'H');
+//            writer.Write((byte)'Q');
+//            writer.Write((byte)'P');
+//            writer.Write((byte)'C');
+//            writer.Write(sequence);
+//            writer.Write((ushort)chunk);
+//            writer.Write((ushort)chunks);
+//            writer.Write((ushort)count);
+//            WriteVector3(writer, depthSource.RelativeHeadPosition);
+//            WriteQuaternion(writer, depthSource.RelativeHeadRotation);
+
+//            for (int i = 0; i < count; i++)
+//            {
+//                DepthPoint point = points[start + i];
+//                writer.Write((short)Mathf.Clamp(Mathf.RoundToInt(point.localPosition.x * 1000f), short.MinValue, short.MaxValue));
+//                writer.Write((short)Mathf.Clamp(Mathf.RoundToInt(point.localPosition.y * 1000f), short.MinValue, short.MaxValue));
+//                writer.Write((short)Mathf.Clamp(Mathf.RoundToInt(point.localPosition.z * 1000f), short.MinValue, short.MaxValue));
+//                writer.Write(point.color.r);
+//                writer.Write(point.color.g);
+//                writer.Write(point.color.b);
+//                writer.Write(point.color.a);
+//            }
+
+//            return stream.ToArray();
+//        }
+//    }
+
+//    private static void WriteVector3(BinaryWriter writer, Vector3 value)
+//    {
+//        writer.Write(value.x);
+//        writer.Write(value.y);
+//        writer.Write(value.z);
+//    }
+
+//    private static void WriteQuaternion(BinaryWriter writer, Quaternion value)
+//    {
+//        writer.Write(value.x);
+//        writer.Write(value.y);
+//        writer.Write(value.z);
+//        writer.Write(value.w);
+//    }
+//}
+
+//internal sealed class QuestPointCloudReceiver : MonoBehaviour
+//{
+//    private readonly object queueLock = new object();
+//    private readonly Queue<byte[]> queue = new Queue<byte[]>(64);
+//    private readonly List<DepthPoint> points = new List<DepthPoint>(14000);
+//    private readonly Dictionary<int, FrameAssembly> frames = new Dictionary<int, FrameAssembly>();
+//    private UdpClient socket;
+//    private Thread receiveThread;
+//    private volatile bool running;
+//    private Transform cameraTransform;
+//    private GameObject root;
+//    private ParticleSystem particles;
+//    private ParticleSystem.Particle[] particleBuffer;
+//    private Material particleMaterial;
+//    private int listenPort;
+//    private Vector3 traineeHeadPosition;
+//    private Quaternion traineeHeadRotation = Quaternion.identity;
+
+//    public Transform CloudRoot
+//    {
+//        get
+//        {
+//            EnsureRenderer();
+//            return root.transform;
+//        }
+//    }
+
+//    public float PointScale
+//    {
+//        get { return 1f; }
+//    }
+
+//    public void Configure(Transform camera, int port)
+//    {
+//        cameraTransform = camera;
+//        listenPort = port;
+//        EnsureRenderer();
+//        StartReceiver();
+//    }
+
+//    private void OnDisable()
+//    {
+//        running = false;
+//        if (socket != null)
+//        {
+//            socket.Close();
+//            socket = null;
+//        }
+//    }
+
+//    private void Update()
+//    {
+//        ProcessQueue();
+//    }
+
+//    private void LateUpdate()
+//    {
+//        if (root == null || cameraTransform == null)
+//        {
+//            return;
+//        }
+
+//        root.transform.position = cameraTransform.position + cameraTransform.forward * 1.35f + cameraTransform.up * -0.08f;
+//        root.transform.rotation = Quaternion.LookRotation(cameraTransform.forward, cameraTransform.up) * traineeHeadRotation;
+//        root.transform.position += root.transform.rotation * (traineeHeadPosition * 0.25f);
+//    }
+
+//    public bool TryFindClosestPoint(Ray worldRay, out Vector3 worldPoint, out Vector3 cloudLocalPoint)
+//    {
+//        worldPoint = Vector3.zero;
+//        cloudLocalPoint = Vector3.zero;
+//        if (root == null || points.Count == 0)
+//        {
+//            return false;
+//        }
+
+//        float bestScore = 0.045f;
+//        bool found = false;
+//        for (int i = 0; i < points.Count; i += 2)
+//        {
+//            Vector3 candidate = root.transform.TransformPoint(points[i].localPosition);
+//            Vector3 toCandidate = candidate - worldRay.origin;
+//            float forward = Vector3.Dot(toCandidate, worldRay.direction);
+//            if (forward < 0f)
+//            {
+//                continue;
+//            }
+
+//            Vector3 closest = worldRay.origin + worldRay.direction * forward;
+//            float distance = Vector3.Distance(candidate, closest);
+//            if (distance < bestScore)
+//            {
+//                bestScore = distance;
+//                worldPoint = candidate;
+//                cloudLocalPoint = points[i].localPosition;
+//                found = true;
+//            }
+//        }
+
+//        return found;
+//    }
+
+//    private void StartReceiver()
+//    {
+//        socket = new UdpClient(listenPort);
+//        running = true;
+//        receiveThread = new Thread(ReceiveLoop) { IsBackground = true };
+//        receiveThread.Start();
+//    }
+
+//    private void ReceiveLoop()
+//    {
+//        IPEndPoint sender = new IPEndPoint(IPAddress.Any, 0);
+//        while (running)
+//        {
+//            try
+//            {
+//                byte[] packet = socket.Receive(ref sender);
+//                lock (queueLock)
+//                {
+//                    queue.Enqueue(packet);
+//                }
+//            }
+//            catch
+//            {
+//            }
+//        }
+//    }
+
+//    private void ProcessQueue()
+//    {
+//        while (true)
+//        {
+//            byte[] packet;
+//            lock (queueLock)
+//            {
+//                if (queue.Count == 0)
+//                {
+//                    return;
+//                }
+
+//                packet = queue.Dequeue();
+//            }
+
+//            PacketChunk chunk;
+//            if (!TryReadChunk(packet, out chunk))
+//            {
+//                continue;
+//            }
+
+//            FrameAssembly frame;
+//            if (!frames.TryGetValue(chunk.sequence, out frame))
+//            {
+//                frame = new FrameAssembly(chunk.chunkCount);
+//                frames[chunk.sequence] = frame;
+//            }
+
+//            frame.Add(chunk);
+//            if (frame.Complete)
+//            {
+//                points.Clear();
+//                points.AddRange(frame.points);
+//                traineeHeadPosition = frame.headPosition;
+//                traineeHeadRotation = frame.headRotation;
+//                frames.Clear();
+//                UpdateParticles();
+//            }
+//        }
+//    }
+
+//    private bool TryReadChunk(byte[] data, out PacketChunk chunk)
+//    {
+//        chunk = null;
+//        if (data == null || data.Length < 36)
+//        {
+//            return false;
+//        }
+
+//        using (MemoryStream stream = new MemoryStream(data))
+//        using (BinaryReader reader = new BinaryReader(stream))
+//        {
+//            if (reader.ReadByte() != (byte)'H' || reader.ReadByte() != (byte)'Q' || reader.ReadByte() != (byte)'P' || reader.ReadByte() != (byte)'C')
+//            {
+//                return false;
+//            }
+
+//            chunk = new PacketChunk();
+//            chunk.sequence = reader.ReadInt32();
+//            chunk.chunkIndex = reader.ReadUInt16();
+//            chunk.chunkCount = reader.ReadUInt16();
+//            int count = reader.ReadUInt16();
+//            chunk.headPosition = ReadVector3(reader);
+//            chunk.headRotation = ReadQuaternion(reader);
+//            chunk.points = new List<DepthPoint>(count);
+
+//            for (int i = 0; i < count && stream.Position + 10 <= stream.Length; i++)
+//            {
+//                DepthPoint point = new DepthPoint
+//                {
+//                    localPosition = new Vector3(reader.ReadInt16() / 1000f, reader.ReadInt16() / 1000f, reader.ReadInt16() / 1000f),
+//                    color = new Color32(reader.ReadByte(), reader.ReadByte(), reader.ReadByte(), reader.ReadByte())
+//                };
+//                chunk.points.Add(point);
+//            }
+
+//            return true;
+//        }
+//    }
+
+//    private void EnsureRenderer()
+//    {
+//        if (root != null)
+//        {
+//            return;
+//        }
+
+//        root = new GameObject("Trainee Point Cloud");
+//        root.transform.SetParent(transform, false);
+//        particles = root.AddComponent<ParticleSystem>();
+//        ParticleSystem.MainModule main = particles.main;
+//        main.loop = false;
+//        main.playOnAwake = false;
+//        main.simulationSpace = ParticleSystemSimulationSpace.Local;
+//        main.maxParticles = 14000;
+//        main.startLifetime = 10f;
+//        ParticleSystem.EmissionModule emission = particles.emission;
+//        emission.enabled = false;
+//        ParticleSystem.ShapeModule shape = particles.shape;
+//        shape.enabled = false;
+
+//        ParticleSystemRenderer renderer = particles.GetComponent<ParticleSystemRenderer>();
+//        renderer.renderMode = ParticleSystemRenderMode.Billboard;
+//        renderer.alignment = ParticleSystemRenderSpace.View;
+//        Shader shader = Shader.Find("HealLink/Unlit");
+//        particleMaterial = new Material(shader != null ? shader : Shader.Find("HealLink/Unlit"));
+//        renderer.material = particleMaterial;
+//        particles.Play();
+//    }
+
+//    private void UpdateParticles()
+//    {
+//        EnsureRenderer();
+//        if (particleBuffer == null || particleBuffer.Length < points.Count)
+//        {
+//            particleBuffer = new ParticleSystem.Particle[points.Count];
+//        }
+
+//        for (int i = 0; i < points.Count; i++)
+//        {
+//            particleBuffer[i].position = points[i].localPosition;
+//            particleBuffer[i].startColor = points[i].color;
+//            particleBuffer[i].startSize = 0.012f;
+//            particleBuffer[i].startLifetime = 10f;
+//            particleBuffer[i].remainingLifetime = 10f;
+//        }
+
+//        particles.SetParticles(particleBuffer, points.Count);
+//    }
+
+//    private static Vector3 ReadVector3(BinaryReader reader)
+//    {
+//        return new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+//    }
+
+//    private static Quaternion ReadQuaternion(BinaryReader reader)
+//    {
+//        return new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+//    }
+
+//    private sealed class PacketChunk
+//    {
+//        public int sequence;
+//        public int chunkIndex;
+//        public int chunkCount;
+//        public Vector3 headPosition;
+//        public Quaternion headRotation;
+//        public List<DepthPoint> points;
+//    }
+
+//    private sealed class FrameAssembly
+//    {
+//        private readonly bool[] received;
+//        public readonly List<DepthPoint> points = new List<DepthPoint>(14000);
+//        public Vector3 headPosition;
+//        public Quaternion headRotation;
+//        private int count;
+
+//        public bool Complete
+//        {
+//            get { return count >= received.Length; }
+//        }
+
+//        public FrameAssembly(int chunkCount)
+//        {
+//            received = new bool[Mathf.Max(1, chunkCount)];
+//        }
+
+//        public void Add(PacketChunk chunk)
+//        {
+//            int index = Mathf.Clamp(chunk.chunkIndex, 0, received.Length - 1);
+//            if (received[index])
+//            {
+//                return;
+//            }
+
+//            received[index] = true;
+//            count++;
+//            headPosition = chunk.headPosition;
+//            headRotation = chunk.headRotation;
+//            points.AddRange(chunk.points);
+//        }
+//    }
+//}
+
+//internal sealed class QuestPointCloudInteraction : MonoBehaviour
+//{
+//    private QuestPointCloudReceiver cloud;
+//    private QuestAnnotationEndpoint annotations;
+//    private Transform cameraTransform;
+//    private GameObject marker;
+//    private bool leftPinchWasActive;
+//    private Vector3 lastLocalPoint;
+
+//    public void Configure(QuestPointCloudReceiver receiver, QuestAnnotationEndpoint endpoint, Transform camera)
+//    {
+//        cloud = receiver;
+//        annotations = endpoint;
+//        cameraTransform = camera;
+//        marker = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+//        marker.name = "Depth Marker";
+//        marker.transform.localScale = Vector3.one * 0.035f;
+//        UnityEngine.Object.Destroy(marker.GetComponent<Collider>());
+//        marker.SetActive(false);
+//    }
+
+//    private void Update()
+//    {
+//        if (cloud == null || cameraTransform == null)
+//        {
+//            return;
+//        }
+
+//        Pose indexPose;
+//        bool hasFinger = QuestHands.TryGetJoint(false, XRHandJointID.IndexTip, out indexPose);
+//        Ray ray = hasFinger
+//            ? new Ray(cameraTransform.position, (indexPose.position - cameraTransform.position).normalized)
+//            : new Ray(cameraTransform.position, cameraTransform.forward);
+
+//        Vector3 worldPoint;
+//        Vector3 localPoint;
+//        bool hasDepthPoint = cloud.TryFindClosestPoint(ray, out worldPoint, out localPoint);
+//        marker.SetActive(hasDepthPoint);
+//        if (hasDepthPoint)
+//        {
+//            marker.transform.position = worldPoint;
+//            lastLocalPoint = localPoint;
+//        }
+
+//        bool pinching = QuestHands.IsPinching(true);
+//        if (pinching && hasDepthPoint)
+//        {
+//            if (!leftPinchWasActive)
+//            {
+//                annotations.SendStroke("begin", lastLocalPoint);
+//            }
+//            else
+//            {
+//                annotations.SendStroke("point", lastLocalPoint);
+//            }
+//        }
+//        else if (leftPinchWasActive)
+//        {
+//            annotations.SendStroke("end", lastLocalPoint);
+//        }
+
+//        leftPinchWasActive = pinching && hasDepthPoint;
+//    }
+//}
+
+//internal sealed class QuestAnnotationEndpoint : MonoBehaviour
+//{
+//    private readonly object queueLock = new object();
+//    private readonly Queue<string> queue = new Queue<string>(32);
+//    private readonly Dictionary<string, LineRenderer> lines = new Dictionary<string, LineRenderer>();
+//    private UdpClient receiver;
+//    private UdpClient sender;
+//    private Thread receiveThread;
+//    private volatile bool running;
+//    private QuestRole role;
+//    private QuestRelayTransport relay;
+//    private Transform traineeCamera;
+//    private QuestPointCloudReceiver expertCloud;
+//    private volatile IPEndPoint remote;
+//    private readonly LineRenderer[,] handLines = new LineRenderer[2, 5];
+//    private bool remoteSupportsHands;
+//    private float nextHandSend;
+//    private float lastHandFrame = -10f;
+//    private static readonly XRHandJointID[,] FingerJoints =
+//    {
+//        { XRHandJointID.Wrist, XRHandJointID.ThumbMetacarpal, XRHandJointID.ThumbProximal, XRHandJointID.ThumbDistal, XRHandJointID.ThumbTip },
+//        { XRHandJointID.Wrist, XRHandJointID.IndexProximal, XRHandJointID.IndexIntermediate, XRHandJointID.IndexDistal, XRHandJointID.IndexTip },
+//        { XRHandJointID.Wrist, XRHandJointID.MiddleProximal, XRHandJointID.MiddleIntermediate, XRHandJointID.MiddleDistal, XRHandJointID.MiddleTip },
+//        { XRHandJointID.Wrist, XRHandJointID.RingProximal, XRHandJointID.RingIntermediate, XRHandJointID.RingDistal, XRHandJointID.RingTip },
+//        { XRHandJointID.Wrist, XRHandJointID.LittleProximal, XRHandJointID.LittleIntermediate, XRHandJointID.LittleDistal, XRHandJointID.LittleTip }
+//    };
+//    private int nextStrokeId;
+//    private string activeStrokeId;
+//    private Material lineMaterial;
+
+//    public void Configure(QuestRole selectedRole, int listenPort, Transform camera, QuestPointCloudReceiver cloud, QuestRelayTransport relayTransport = null)
+//    {
+//        role = selectedRole;
+//        traineeCamera = camera;
+//        expertCloud = cloud;
+//        relay = relayTransport;
+//        if (relay != null)
+//        {
+//            relay.HandsReceived += ReceiveRelayedHands;
+//            relay.ConnectionChanged += ClearRelayedHands;
+//            return;
+//        }
+//        sender = new UdpClient();
+//        receiver = new UdpClient(listenPort);
+//        running = true;
+//        receiveThread = new Thread(ReceiveLoop) { IsBackground = true };
+//        receiveThread.Start();
+//    }
+
+//    public void SetExpertCloud(QuestPointCloudReceiver cloud)
+//    {
+//        expertCloud = cloud;
+//    }
+
+//    public void SetRemote(string host, int port, bool supportsHands)
+//    {
+//        remoteSupportsHands = supportsHands;
+//        if (string.IsNullOrEmpty(host))
+//        {
+//            remote = null;
+//            return;
+//        }
+
+//        remote = new IPEndPoint(IPAddress.Parse(host), port);
+//    }
+
+//    private void SendHands()
+//    {
+//        if ((relay != null ? !relay.IsPaired : remote == null || !remoteSupportsHands) ||
+//            traineeCamera == null || Time.unscaledTime < nextHandSend)
+//            return;
+
+//        nextHandSend = Time.unscaledTime + 1f / 20f;
+//        byte[] bytes = Encoding.UTF8.GetBytes(CaptureHandFrame(traineeCamera));
+//        if (relay != null) { relay.SendHands(bytes); return; }
+//        try { sender.Send(bytes, bytes.Length, remote); }
+//        catch (SocketException) { }
+//    }
+
+//    internal static string CaptureHandFrame(Transform eye)
+//    {
+//        var packet = new AnnotationPacket { action = "hands", joints = new Vector3[50] };
+//        Transform trackingSpace = eye.parent;
+//        for (int hand = 0; hand < 2; hand++)
+//        for (int finger = 0; finger < 5; finger++)
+//        {
+//            bool tracked = true;
+//            int index = hand * 5 + finger;
+//            for (int joint = 0; joint < 5; joint++)
+//            {
+//                if (!QuestHands.TryGetJoint(hand == 0, FingerJoints[finger, joint], out Pose pose))
+//                {
+//                    tracked = false;
+//                    break;
+//                }
+
+//                Vector3 world = trackingSpace != null ? trackingSpace.TransformPoint(pose.position) : pose.position;
+//                packet.joints[index * 5 + joint] = eye.InverseTransformPoint(world);
+//            }
+//            if (tracked) packet.trackedFingers |= 1 << index;
+//        }
+
+//        return JsonUtility.ToJson(packet);
+//    }
+
+//    internal void PlayHandFrame(Transform eye, string json)
+//    {
+//        traineeCamera = eye;
+//        var packet = JsonUtility.FromJson<AnnotationPacket>(json);
+//        ShowHands(packet?.joints?.Length == 50 ? packet : null);
+//    }
+
+//    private void ShowHands(AnnotationPacket packet)
+//    {
+//        lastHandFrame = Time.unscaledTime;
+//        for (int hand = 0; hand < 2; hand++)
+//        for (int finger = 0; finger < 5; finger++)
+//        {
+//            int index = hand * 5 + finger;
+//            bool tracked = packet != null && (packet.trackedFingers & (1 << index)) != 0;
+//            LineRenderer line = handLines[hand, finger];
+//            if (tracked && line == null)
+//            {
+//                var obj = new GameObject("Expert hand finger");
+//                obj.transform.SetParent(traineeCamera, false);
+//                line = obj.AddComponent<LineRenderer>();
+//                line.useWorldSpace = false;
+//                line.sharedMaterial = GetLineMaterial();
+//                line.startColor = line.endColor = Color.cyan;
+//                line.startWidth = line.endWidth = 0.008f;
+//                line.numCapVertices = 4;
+//                line.positionCount = 5;
+//                handLines[hand, finger] = line;
+//            }
+//            if (line == null) continue;
+//            line.enabled = tracked;
+//            if (!tracked) continue;
+//            for (int joint = 0; joint < 5; joint++)
+//                line.SetPosition(joint, packet.joints[index * 5 + joint]);
+//        }
+//    }
+
+//    public void SendStroke(string action, Vector3 localPoint)
+//    {
+//        if (remote == null || sender == null)
+//        {
+//            return;
+//        }
+
+//        if (action == "begin" || string.IsNullOrEmpty(activeStrokeId))
+//        {
+//            activeStrokeId = "stroke-" + (++nextStrokeId);
+//        }
+
+//        AnnotationPacket packet = new AnnotationPacket
+//        {
+//            id = activeStrokeId,
+//            action = action,
+//            localPosition = localPoint,
+//            color = Color.red,
+//            width = 0.012f
+//        };
+
+//        byte[] bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(packet));
+//        sender.Send(bytes, bytes.Length, remote);
+
+//        Apply(packet);
+//        if (action == "end")
+//        {
+//            activeStrokeId = null;
+//        }
+//    }
+
+//    private void ReceiveRelayedHands(byte[] bytes)
+//    {
+//        lock (queueLock)
+//        {
+//            if (queue.Count >= 32) queue.Dequeue();
+//            queue.Enqueue(Encoding.UTF8.GetString(bytes));
+//        }
+//    }
+
+//    private void ClearRelayedHands()
+//    {
+//        lock (queueLock) queue.Clear();
+//        ShowHands(null);
+//    }
+
+//    private void OnDisable()
+//    {
+//        if (relay != null)
+//        {
+//            relay.HandsReceived -= ReceiveRelayedHands;
+//            relay.ConnectionChanged -= ClearRelayedHands;
+//        }
+//        running = false;
+//        if (receiver != null)
+//        {
+//            receiver.Close();
+//            receiver = null;
+//        }
+
+//        if (sender != null)
+//        {
+//            sender.Close();
+//            sender = null;
+//        }
+//    }
+
+//    private void Update()
+//    {
+//        if (role == QuestRole.Expert) SendHands();
+//        if (role == QuestRole.Trainee && ((relay != null ? !relay.IsPaired : remote == null) || Time.unscaledTime - lastHandFrame > 0.35f))
+//            ShowHands(null);
+
+//        while (true)
+//        {
+//            string json;
+//            lock (queueLock)
+//            {
+//                if (queue.Count == 0)
+//                {
+//                    return;
+//                }
+
+//                json = queue.Dequeue();
+//            }
+
+//            AnnotationPacket packet;
+//            try { packet = JsonUtility.FromJson<AnnotationPacket>(json); }
+//            catch (ArgumentException) { continue; }
+//            if (packet == null || (relay != null ? !relay.IsPaired : remote == null)) continue;
+//            if (packet.action == "hands")
+//            {
+//                if (role == QuestRole.Trainee && traineeCamera != null && packet.joints?.Length == 50)
+//                    ShowHands(packet);
+//            }
+//            else if (!string.IsNullOrEmpty(packet.id))
+//                Apply(packet);
+//        }
+//    }
+
+//    private void ReceiveLoop()
+//    {
+//        IPEndPoint senderEndpoint = new IPEndPoint(IPAddress.Any, 0);
+//        while (running)
+//        {
+//            try
+//            {
+//                byte[] bytes = receiver.Receive(ref senderEndpoint);
+//                var peer = remote;
+//                if (peer == null || !peer.Address.Equals(senderEndpoint.Address) || bytes.Length > 8192)
+//                    continue;
+//                lock (queueLock)
+//                {
+//                    if (queue.Count >= 32) queue.Dequeue();
+//                    queue.Enqueue(Encoding.UTF8.GetString(bytes));
+//                }
+//            }
+//            catch
+//            {
+//            }
+//        }
+//    }
+
+//    private void Apply(AnnotationPacket packet)
+//    {
+//        Vector3 worldPoint = LocalToWorld(packet.localPosition);
+//        LineRenderer line;
+//        if (!lines.TryGetValue(packet.id, out line) || line == null || packet.action == "begin")
+//        {
+//            GameObject lineObject = new GameObject("Annotation " + packet.id);
+//            line = lineObject.AddComponent<LineRenderer>();
+//            line.useWorldSpace = true;
+//            line.positionCount = 0;
+//            line.startWidth = packet.width;
+//            line.endWidth = packet.width;
+//            line.numCapVertices = 4;
+//            line.numCornerVertices = 4;
+//            line.material = GetLineMaterial();
+//            line.startColor = packet.color;
+//            line.endColor = packet.color;
+//            lines[packet.id] = line;
+//        }
+
+//        int index = line.positionCount;
+//        line.positionCount = index + 1;
+//        line.SetPosition(index, worldPoint);
+//    }
+
+//    private Vector3 LocalToWorld(Vector3 localPosition)
+//    {
+//        if (role == QuestRole.Expert && expertCloud != null)
+//        {
+//            return expertCloud.CloudRoot.TransformPoint(localPosition);
+//        }
+
+//        if (traineeCamera != null)
+//        {
+//            return traineeCamera.TransformPoint(localPosition);
+//        }
+
+//        return localPosition;
+//    }
+
+//    private Material GetLineMaterial()
+//    {
+//        if (lineMaterial != null)
+//        {
+//            return lineMaterial;
+//        }
+
+//        Shader shader = Shader.Find("HealLink/Unlit");
+//        lineMaterial = new Material(shader != null ? shader : Shader.Find("HealLink/Unlit"));
+//        return lineMaterial;
+//    }
+
+//    [Serializable]
+//    private sealed class AnnotationPacket
+//    {
+//        public string id;
+//        public string action;
+//        public Vector3 localPosition;
+//        public Color color;
+//        public float width;
+//        public Vector3[] joints;
+//        public int trackedFingers;
+//    }
+//}
+
+internal sealed class QuestDataChannel : MonoBehaviour
 {
-    public Transform referenceCamera;
-    public Texture depthTextureOverride;
-    public int stride = 8;
-    public int maxPoints = 2200;
-    public float minDepthMeters = 0.18f;
-    public float maxDepthMeters = 5.5f;
-    public bool depthIsForwardDistance = true;
+    private const int MaxPacketBytes = 60000;
 
-    private readonly List<DepthPoint> points = new List<DepthPoint>(2400);
-    private readonly string[] textureNames =
-    {
-        "_EnvironmentDepthTexture",
-        "_EnvironmentDepthTextureLeft",
-        "_EnvironmentDepthTextureRight",
-        "_EnvironmentDepth",
-        "_SceneDepthTexture",
-        "_DepthTexture",
-        "_CameraDepthTexture"
-    };
-
-    private Texture2D readableTexture;
-    private Color[] pixels;
-    private int width;
-    private int height;
-    private float nextUpdateTime;
-    private float nextSourceSearchTime;
-    private Texture depthTexture;
-
-    public bool HasDepthFrame { get; private set; }
-    public Vector3 RelativeHeadPosition { get; private set; }
-    public Quaternion RelativeHeadRotation { get; private set; } = Quaternion.identity;
-
-    private Vector3 startPosition;
-    private Quaternion startRotation = Quaternion.identity;
-    private bool hasStartPose;
-
-    private void OnEnable()
-    {
-        EnsureEnvironmentDepthRuntime();
-    }
-
-    private void Update()
-    {
-        if (referenceCamera == null && Camera.main != null)
-        {
-            referenceCamera = Camera.main.transform;
-        }
-
-        UpdateHeadDelta();
-        if (Time.unscaledTime >= nextUpdateTime)
-        {
-            nextUpdateTime = Time.unscaledTime + 0.1f;
-            UpdateDepthFrame();
-        }
-    }
-
-    public IReadOnlyList<DepthPoint> GetPoints()
-    {
-        return points;
-    }
-
-    public bool TryProjectWorldPoint(Vector3 worldPoint, out Vector3 localDepthPoint)
-    {
-        localDepthPoint = Vector3.zero;
-        if (!HasDepthFrame || referenceCamera == null)
-        {
-            return false;
-        }
-
-        Vector3 local = referenceCamera.InverseTransformPoint(worldPoint);
-        if (local.z <= 0.001f)
-        {
-            return false;
-        }
-
-        Vector2 uv = LocalDirectionToUv(local.normalized);
-        float depth;
-        if (!TrySampleDepth(uv, out depth))
-        {
-            return false;
-        }
-
-        Vector3 direction = local.normalized;
-        float distance = depthIsForwardDistance ? depth / Mathf.Max(0.0001f, direction.z) : depth;
-        localDepthPoint = direction * distance;
-        return IsFinite(localDepthPoint);
-    }
-
-    private void UpdateDepthFrame()
-    {
-        Texture source = ResolveDepthTexture();
-        if (source == null || !CopyDepthTexture(source))
-        {
-            HasDepthFrame = false;
-            points.Clear();
-            return;
-        }
-
-        points.Clear();
-        int safeStride = Mathf.Max(1, stride);
-        for (int y = 0; y < height; y += safeStride)
-        {
-            for (int x = 0; x < width; x += safeStride)
-            {
-                float depth;
-                Vector2 uv = new Vector2((x + 0.5f) / width, (y + 0.5f) / height);
-                if (!TrySampleDepth(uv, out depth))
-                {
-                    continue;
-                }
-
-                Vector3 local = UvToLocalPoint(uv, depth);
-                if (!IsFinite(local))
-                {
-                    continue;
-                }
-
-                float t = Mathf.InverseLerp(minDepthMeters, maxDepthMeters, depth);
-                points.Add(new DepthPoint
-                {
-                    localPosition = local,
-                    color = Color32.Lerp(new Color32(255, 56, 36, 255), new Color32(44, 185, 255, 255), t)
-                });
-
-                if (points.Count >= maxPoints)
-                {
-                    HasDepthFrame = true;
-                    return;
-                }
-            }
-        }
-
-        HasDepthFrame = points.Count > 0;
-    }
-
-    private Texture ResolveDepthTexture()
-    {
-        if (depthTextureOverride != null)
-        {
-            return depthTextureOverride;
-        }
-
-        if (depthTexture != null)
-        {
-            return depthTexture;
-        }
-
-        if (Time.unscaledTime < nextSourceSearchTime)
-        {
-            return null;
-        }
-
-        nextSourceSearchTime = Time.unscaledTime + 1f;
-        for (int i = 0; i < textureNames.Length; i++)
-        {
-            Texture texture = Shader.GetGlobalTexture(textureNames[i]);
-            if (texture != null)
-            {
-                depthTexture = texture;
-                return depthTexture;
-            }
-        }
-
-        depthTexture = FindDepthTextureOnSceneComponents();
-        return depthTexture;
-    }
-
-    private Texture FindDepthTextureOnSceneComponents()
-    {
-        MonoBehaviour[] behaviours = Resources.FindObjectsOfTypeAll<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
-        {
-            MonoBehaviour behaviour = behaviours[i];
-            if (behaviour == null || !behaviour.gameObject.scene.IsValid())
-            {
-                continue;
-            }
-
-            Type type = behaviour.GetType();
-            string typeName = type.Name.ToLowerInvariant();
-            if (!typeName.Contains("depth") && !typeName.Contains("environment"))
-            {
-                continue;
-            }
-
-            Texture texture = ReadTextureMember(behaviour, type);
-            if (texture != null)
-            {
-                return texture;
-            }
-        }
-
-        return null;
-    }
-
-    private static Texture ReadTextureMember(object target, Type type)
-    {
-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-        FieldInfo[] fields = type.GetFields(flags);
-        for (int i = 0; i < fields.Length; i++)
-        {
-            if (typeof(Texture).IsAssignableFrom(fields[i].FieldType))
-            {
-                Texture texture = fields[i].GetValue(target) as Texture;
-                if (texture != null)
-                {
-                    return texture;
-                }
-            }
-        }
-
-        PropertyInfo[] properties = type.GetProperties(flags);
-        for (int i = 0; i < properties.Length; i++)
-        {
-            if (properties[i].CanRead &&
-                properties[i].GetIndexParameters().Length == 0 &&
-                typeof(Texture).IsAssignableFrom(properties[i].PropertyType))
-            {
-                try
-                {
-                    Texture texture = properties[i].GetValue(target, null) as Texture;
-                    if (texture != null)
-                    {
-                        return texture;
-                    }
-                }
-                catch
-                {
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private bool CopyDepthTexture(Texture source)
-    {
-        if (source.width <= 0 || source.height <= 0)
-        {
-            return false;
-        }
-
-        if (readableTexture == null || readableTexture.width != source.width || readableTexture.height != source.height)
-        {
-            if (readableTexture != null)
-            {
-                Destroy(readableTexture);
-            }
-
-            readableTexture = new Texture2D(source.width, source.height, TextureFormat.RGBAFloat, false, true);
-        }
-
-        RenderTexture previous = RenderTexture.active;
-        RenderTexture temp = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
-        try
-        {
-            Graphics.Blit(source, temp);
-            RenderTexture.active = temp;
-            readableTexture.ReadPixels(new Rect(0, 0, source.width, source.height), 0, 0, false);
-            readableTexture.Apply(false, false);
-            pixels = readableTexture.GetPixels();
-            width = source.width;
-            height = source.height;
-            return pixels != null && pixels.Length == width * height;
-        }
-        catch
-        {
-            return false;
-        }
-        finally
-        {
-            RenderTexture.active = previous;
-            RenderTexture.ReleaseTemporary(temp);
-        }
-    }
-
-    private bool TrySampleDepth(Vector2 uv, out float depth)
-    {
-        depth = 0f;
-        if (pixels == null || width <= 0 || height <= 0)
-        {
-            return false;
-        }
-
-        int x = Mathf.Clamp(Mathf.RoundToInt(Mathf.Clamp01(uv.x) * (width - 1)), 0, width - 1);
-        int y = Mathf.Clamp(Mathf.RoundToInt(Mathf.Clamp01(uv.y) * (height - 1)), 0, height - 1);
-        Color c = pixels[y * width + x];
-        depth = c.r;
-        return depth >= minDepthMeters && depth <= maxDepthMeters && IsFinite(depth);
-    }
-
-    private Vector3 UvToLocalPoint(Vector2 uv, float depth)
-    {
-        Camera camera = referenceCamera != null ? referenceCamera.GetComponent<Camera>() : null;
-        Vector3 direction;
-        if (camera != null)
-        {
-            direction = referenceCamera.InverseTransformDirection(camera.ViewportPointToRay(new Vector3(uv.x, uv.y, 0f)).direction).normalized;
-        }
-        else
-        {
-            direction = UvToDirection(uv);
-        }
-
-        float distance = depthIsForwardDistance ? depth / Mathf.Max(0.0001f, direction.z) : depth;
-        return direction * distance;
-    }
-
-    private Vector2 LocalDirectionToUv(Vector3 direction)
-    {
-        Camera camera = referenceCamera != null ? referenceCamera.GetComponent<Camera>() : null;
-        if (camera != null)
-        {
-            Vector3 worldPoint = referenceCamera.TransformPoint(direction);
-            Vector3 viewport = camera.WorldToViewportPoint(worldPoint);
-            return new Vector2(viewport.x, viewport.y);
-        }
-
-        float tanX = Mathf.Tan(90f * Mathf.Deg2Rad * 0.5f);
-        float tanY = Mathf.Tan(70f * Mathf.Deg2Rad * 0.5f);
-        return new Vector2(
-            0.5f + (direction.x / Mathf.Max(0.0001f, direction.z)) / tanX * 0.5f,
-            0.5f + (direction.y / Mathf.Max(0.0001f, direction.z)) / tanY * 0.5f);
-    }
-
-    private static Vector3 UvToDirection(Vector2 uv)
-    {
-        float x = (uv.x - 0.5f) * 2f * Mathf.Tan(90f * Mathf.Deg2Rad * 0.5f);
-        float y = (uv.y - 0.5f) * 2f * Mathf.Tan(70f * Mathf.Deg2Rad * 0.5f);
-        return new Vector3(x, y, 1f).normalized;
-    }
-
-    private void UpdateHeadDelta()
-    {
-        if (referenceCamera == null)
-        {
-            return;
-        }
-
-        if (!hasStartPose)
-        {
-            hasStartPose = true;
-            startPosition = referenceCamera.position;
-            startRotation = referenceCamera.rotation;
-        }
-
-        RelativeHeadRotation = Quaternion.Inverse(startRotation) * referenceCamera.rotation;
-        RelativeHeadPosition = Quaternion.Inverse(startRotation) * (referenceCamera.position - startPosition);
-    }
-
-    private void EnsureEnvironmentDepthRuntime()
-    {
-        string[] typeNames =
-        {
-            "EnvironmentDepthManager",
-            "EnvironmentDepthTextureProvider",
-            "Meta.XR.EnvironmentDepth.EnvironmentDepthManager",
-            "Meta.XR.EnvironmentDepth.EnvironmentDepthTextureProvider",
-            "Meta.XR.Depth.EnvironmentDepthManager",
-            "Meta.XR.Depth.EnvironmentDepthTextureProvider"
-        };
-
-        for (int i = 0; i < typeNames.Length; i++)
-        {
-            Type type = FindType(typeNames[i]);
-            if (type == null || !typeof(Component).IsAssignableFrom(type) || GetComponent(type) != null)
-            {
-                continue;
-            }
-
-            Component component = gameObject.AddComponent(type);
-            EnableBoolMember(component, "enableEnvironmentDepth");
-            EnableBoolMember(component, "environmentDepthEnabled");
-            EnableBoolMember(component, "enableDepth");
-            EnableBoolMember(component, "useEnvironmentDepth");
-            break;
-        }
-    }
-
-    private static void EnableBoolMember(object target, string name)
-    {
-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-        Type type = target.GetType();
-        FieldInfo field = type.GetField(name, flags);
-        if (field != null && field.FieldType == typeof(bool))
-        {
-            field.SetValue(target, true);
-        }
-
-        PropertyInfo property = type.GetProperty(name, flags);
-        if (property != null && property.CanWrite && property.PropertyType == typeof(bool))
-        {
-            property.SetValue(target, true, null);
-        }
-    }
-
-    private static Type FindType(string fullOrShortName)
-    {
-        Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
-        for (int i = 0; i < assemblies.Length; i++)
-        {
-            Type exact = assemblies[i].GetType(fullOrShortName);
-            if (exact != null)
-            {
-                return exact;
-            }
-
-            Type[] types;
-            try
-            {
-                types = assemblies[i].GetTypes();
-            }
-            catch
-            {
-                continue;
-            }
-
-            for (int j = 0; j < types.Length; j++)
-            {
-                if (types[j] != null && types[j].Name == fullOrShortName)
-                {
-                    return types[j];
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private static bool IsFinite(float value)
-    {
-        return !float.IsNaN(value) && !float.IsInfinity(value);
-    }
-
-    private static bool IsFinite(Vector3 value)
-    {
-        return IsFinite(value.x) && IsFinite(value.y) && IsFinite(value.z);
-    }
-}
-
-internal struct DepthPoint
-{
-    public Vector3 localPosition;
-    public Color32 color;
-}
-
-internal sealed class QuestPointCloudSender : MonoBehaviour
-{
-    private QuestDepthSource depthSource;
-    private QuestDiscovery discovery;
-    private UdpClient socket;
-    private IPEndPoint endpoint;
-    private int pointCloudPort;
-    private int sequence;
-    private float nextSendTime;
-
-    public void Configure(QuestDepthSource source, QuestDiscovery networkDiscovery, int port)
-    {
-        depthSource = source;
-        discovery = networkDiscovery;
-        pointCloudPort = port;
-        socket = new UdpClient();
-    }
-
-    private void OnDisable()
-    {
-        if (socket != null)
-        {
-            socket.Close();
-            socket = null;
-        }
-    }
-
-    private void Update()
-    {
-        if (socket == null || depthSource == null || !depthSource.HasDepthFrame || Time.unscaledTime < nextSendTime)
-        {
-            return;
-        }
-
-        nextSendTime = Time.unscaledTime + 0.1f;
-        if (discovery == null || discovery.Peer == null || discovery.Peer.role != QuestRole.Expert)
-        {
-            return;
-        }
-
-        endpoint = new IPEndPoint(IPAddress.Parse(discovery.Peer.host), discovery.Peer.pointCloudPort);
-        SendPointCloud();
-    }
-
-    private void SendPointCloud()
-    {
-        IReadOnlyList<DepthPoint> points = depthSource.GetPoints();
-        if (points.Count == 0)
-        {
-            return;
-        }
-
-        sequence++;
-        int maxPerPacket = 900;
-        int chunks = Mathf.CeilToInt(points.Count / (float)maxPerPacket);
-        for (int chunk = 0; chunk < chunks; chunk++)
-        {
-            int start = chunk * maxPerPacket;
-            int count = Mathf.Min(maxPerPacket, points.Count - start);
-            byte[] packet = BuildPacket(points, start, count, chunk, chunks);
-            socket.Send(packet, packet.Length, endpoint);
-        }
-    }
-
-    private byte[] BuildPacket(IReadOnlyList<DepthPoint> points, int start, int count, int chunk, int chunks)
-    {
-        using (MemoryStream stream = new MemoryStream(64 + count * 10))
-        using (BinaryWriter writer = new BinaryWriter(stream))
-        {
-            writer.Write((byte)'H');
-            writer.Write((byte)'Q');
-            writer.Write((byte)'P');
-            writer.Write((byte)'C');
-            writer.Write(sequence);
-            writer.Write((ushort)chunk);
-            writer.Write((ushort)chunks);
-            writer.Write((ushort)count);
-            WriteVector3(writer, depthSource.RelativeHeadPosition);
-            WriteQuaternion(writer, depthSource.RelativeHeadRotation);
-
-            for (int i = 0; i < count; i++)
-            {
-                DepthPoint point = points[start + i];
-                writer.Write((short)Mathf.Clamp(Mathf.RoundToInt(point.localPosition.x * 1000f), short.MinValue, short.MaxValue));
-                writer.Write((short)Mathf.Clamp(Mathf.RoundToInt(point.localPosition.y * 1000f), short.MinValue, short.MaxValue));
-                writer.Write((short)Mathf.Clamp(Mathf.RoundToInt(point.localPosition.z * 1000f), short.MinValue, short.MaxValue));
-                writer.Write(point.color.r);
-                writer.Write(point.color.g);
-                writer.Write(point.color.b);
-                writer.Write(point.color.a);
-            }
-
-            return stream.ToArray();
-        }
-    }
-
-    private static void WriteVector3(BinaryWriter writer, Vector3 value)
-    {
-        writer.Write(value.x);
-        writer.Write(value.y);
-        writer.Write(value.z);
-    }
-
-    private static void WriteQuaternion(BinaryWriter writer, Quaternion value)
-    {
-        writer.Write(value.x);
-        writer.Write(value.y);
-        writer.Write(value.z);
-        writer.Write(value.w);
-    }
-}
-
-internal sealed class QuestPointCloudReceiver : MonoBehaviour
-{
     private readonly object queueLock = new object();
-    private readonly Queue<byte[]> queue = new Queue<byte[]>(64);
-    private readonly List<DepthPoint> points = new List<DepthPoint>(14000);
-    private readonly Dictionary<int, FrameAssembly> frames = new Dictionary<int, FrameAssembly>();
-    private UdpClient socket;
+    private readonly Queue<byte[]> queue = new Queue<byte[]>(32);
+    private UdpClient receiver, sender;
     private Thread receiveThread;
     private volatile bool running;
-    private Transform cameraTransform;
-    private GameObject root;
-    private ParticleSystem particles;
-    private ParticleSystem.Particle[] particleBuffer;
-    private Material particleMaterial;
-    private int listenPort;
-    private Vector3 traineeHeadPosition;
-    private Quaternion traineeHeadRotation = Quaternion.identity;
-
-    public Transform CloudRoot
-    {
-        get
-        {
-            EnsureRenderer();
-            return root.transform;
-        }
-    }
-
-    public float PointScale
-    {
-        get { return 1f; }
-    }
-
-    public void Configure(Transform camera, int port)
-    {
-        cameraTransform = camera;
-        listenPort = port;
-        EnsureRenderer();
-        StartReceiver();
-    }
-
-    private void OnDisable()
-    {
-        running = false;
-        if (socket != null)
-        {
-            socket.Close();
-            socket = null;
-        }
-    }
-
-    private void Update()
-    {
-        ProcessQueue();
-    }
-
-    private void LateUpdate()
-    {
-        if (root == null || cameraTransform == null)
-        {
-            return;
-        }
-
-        root.transform.position = cameraTransform.position + cameraTransform.forward * 1.35f + cameraTransform.up * -0.08f;
-        root.transform.rotation = Quaternion.LookRotation(cameraTransform.forward, cameraTransform.up) * traineeHeadRotation;
-        root.transform.position += root.transform.rotation * (traineeHeadPosition * 0.25f);
-    }
-
-    public bool TryFindClosestPoint(Ray worldRay, out Vector3 worldPoint, out Vector3 cloudLocalPoint)
-    {
-        worldPoint = Vector3.zero;
-        cloudLocalPoint = Vector3.zero;
-        if (root == null || points.Count == 0)
-        {
-            return false;
-        }
-
-        float bestScore = 0.045f;
-        bool found = false;
-        for (int i = 0; i < points.Count; i += 2)
-        {
-            Vector3 candidate = root.transform.TransformPoint(points[i].localPosition);
-            Vector3 toCandidate = candidate - worldRay.origin;
-            float forward = Vector3.Dot(toCandidate, worldRay.direction);
-            if (forward < 0f)
-            {
-                continue;
-            }
-
-            Vector3 closest = worldRay.origin + worldRay.direction * forward;
-            float distance = Vector3.Distance(candidate, closest);
-            if (distance < bestScore)
-            {
-                bestScore = distance;
-                worldPoint = candidate;
-                cloudLocalPoint = points[i].localPosition;
-                found = true;
-            }
-        }
-
-        return found;
-    }
-
-    private void StartReceiver()
-    {
-        socket = new UdpClient(listenPort);
-        running = true;
-        receiveThread = new Thread(ReceiveLoop) { IsBackground = true };
-        receiveThread.Start();
-    }
-
-    private void ReceiveLoop()
-    {
-        IPEndPoint sender = new IPEndPoint(IPAddress.Any, 0);
-        while (running)
-        {
-            try
-            {
-                byte[] packet = socket.Receive(ref sender);
-                lock (queueLock)
-                {
-                    queue.Enqueue(packet);
-                }
-            }
-            catch
-            {
-            }
-        }
-    }
-
-    private void ProcessQueue()
-    {
-        while (true)
-        {
-            byte[] packet;
-            lock (queueLock)
-            {
-                if (queue.Count == 0)
-                {
-                    return;
-                }
-
-                packet = queue.Dequeue();
-            }
-
-            PacketChunk chunk;
-            if (!TryReadChunk(packet, out chunk))
-            {
-                continue;
-            }
-
-            FrameAssembly frame;
-            if (!frames.TryGetValue(chunk.sequence, out frame))
-            {
-                frame = new FrameAssembly(chunk.chunkCount);
-                frames[chunk.sequence] = frame;
-            }
-
-            frame.Add(chunk);
-            if (frame.Complete)
-            {
-                points.Clear();
-                points.AddRange(frame.points);
-                traineeHeadPosition = frame.headPosition;
-                traineeHeadRotation = frame.headRotation;
-                frames.Clear();
-                UpdateParticles();
-            }
-        }
-    }
-
-    private bool TryReadChunk(byte[] data, out PacketChunk chunk)
-    {
-        chunk = null;
-        if (data == null || data.Length < 36)
-        {
-            return false;
-        }
-
-        using (MemoryStream stream = new MemoryStream(data))
-        using (BinaryReader reader = new BinaryReader(stream))
-        {
-            if (reader.ReadByte() != (byte)'H' || reader.ReadByte() != (byte)'Q' || reader.ReadByte() != (byte)'P' || reader.ReadByte() != (byte)'C')
-            {
-                return false;
-            }
-
-            chunk = new PacketChunk();
-            chunk.sequence = reader.ReadInt32();
-            chunk.chunkIndex = reader.ReadUInt16();
-            chunk.chunkCount = reader.ReadUInt16();
-            int count = reader.ReadUInt16();
-            chunk.headPosition = ReadVector3(reader);
-            chunk.headRotation = ReadQuaternion(reader);
-            chunk.points = new List<DepthPoint>(count);
-
-            for (int i = 0; i < count && stream.Position + 10 <= stream.Length; i++)
-            {
-                DepthPoint point = new DepthPoint
-                {
-                    localPosition = new Vector3(reader.ReadInt16() / 1000f, reader.ReadInt16() / 1000f, reader.ReadInt16() / 1000f),
-                    color = new Color32(reader.ReadByte(), reader.ReadByte(), reader.ReadByte(), reader.ReadByte())
-                };
-                chunk.points.Add(point);
-            }
-
-            return true;
-        }
-    }
-
-    private void EnsureRenderer()
-    {
-        if (root != null)
-        {
-            return;
-        }
-
-        root = new GameObject("Trainee Point Cloud");
-        root.transform.SetParent(transform, false);
-        particles = root.AddComponent<ParticleSystem>();
-        ParticleSystem.MainModule main = particles.main;
-        main.loop = false;
-        main.playOnAwake = false;
-        main.simulationSpace = ParticleSystemSimulationSpace.Local;
-        main.maxParticles = 14000;
-        main.startLifetime = 10f;
-        ParticleSystem.EmissionModule emission = particles.emission;
-        emission.enabled = false;
-        ParticleSystem.ShapeModule shape = particles.shape;
-        shape.enabled = false;
-
-        ParticleSystemRenderer renderer = particles.GetComponent<ParticleSystemRenderer>();
-        renderer.renderMode = ParticleSystemRenderMode.Billboard;
-        renderer.alignment = ParticleSystemRenderSpace.View;
-        Shader shader = Shader.Find("HealLink/Unlit");
-        particleMaterial = new Material(shader != null ? shader : Shader.Find("HealLink/Unlit"));
-        renderer.material = particleMaterial;
-        particles.Play();
-    }
-
-    private void UpdateParticles()
-    {
-        EnsureRenderer();
-        if (particleBuffer == null || particleBuffer.Length < points.Count)
-        {
-            particleBuffer = new ParticleSystem.Particle[points.Count];
-        }
-
-        for (int i = 0; i < points.Count; i++)
-        {
-            particleBuffer[i].position = points[i].localPosition;
-            particleBuffer[i].startColor = points[i].color;
-            particleBuffer[i].startSize = 0.012f;
-            particleBuffer[i].startLifetime = 10f;
-            particleBuffer[i].remainingLifetime = 10f;
-        }
-
-        particles.SetParticles(particleBuffer, points.Count);
-    }
-
-    private static Vector3 ReadVector3(BinaryReader reader)
-    {
-        return new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
-    }
-
-    private static Quaternion ReadQuaternion(BinaryReader reader)
-    {
-        return new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
-    }
-
-    private sealed class PacketChunk
-    {
-        public int sequence;
-        public int chunkIndex;
-        public int chunkCount;
-        public Vector3 headPosition;
-        public Quaternion headRotation;
-        public List<DepthPoint> points;
-    }
-
-    private sealed class FrameAssembly
-    {
-        private readonly bool[] received;
-        public readonly List<DepthPoint> points = new List<DepthPoint>(14000);
-        public Vector3 headPosition;
-        public Quaternion headRotation;
-        private int count;
-
-        public bool Complete
-        {
-            get { return count >= received.Length; }
-        }
-
-        public FrameAssembly(int chunkCount)
-        {
-            received = new bool[Mathf.Max(1, chunkCount)];
-        }
-
-        public void Add(PacketChunk chunk)
-        {
-            int index = Mathf.Clamp(chunk.chunkIndex, 0, received.Length - 1);
-            if (received[index])
-            {
-                return;
-            }
-
-            received[index] = true;
-            count++;
-            headPosition = chunk.headPosition;
-            headRotation = chunk.headRotation;
-            points.AddRange(chunk.points);
-        }
-    }
-}
-
-internal sealed class QuestPointCloudInteraction : MonoBehaviour
-{
-    private QuestPointCloudReceiver cloud;
-    private QuestAnnotationEndpoint annotations;
-    private Transform cameraTransform;
-    private GameObject marker;
-    private bool leftPinchWasActive;
-    private Vector3 lastLocalPoint;
-
-    public void Configure(QuestPointCloudReceiver receiver, QuestAnnotationEndpoint endpoint, Transform camera)
-    {
-        cloud = receiver;
-        annotations = endpoint;
-        cameraTransform = camera;
-        marker = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        marker.name = "Depth Marker";
-        marker.transform.localScale = Vector3.one * 0.035f;
-        UnityEngine.Object.Destroy(marker.GetComponent<Collider>());
-        marker.SetActive(false);
-    }
-
-    private void Update()
-    {
-        if (cloud == null || cameraTransform == null)
-        {
-            return;
-        }
-
-        Pose indexPose;
-        bool hasFinger = QuestHands.TryGetJoint(false, XRHandJointID.IndexTip, out indexPose);
-        Ray ray = hasFinger
-            ? new Ray(cameraTransform.position, (indexPose.position - cameraTransform.position).normalized)
-            : new Ray(cameraTransform.position, cameraTransform.forward);
-
-        Vector3 worldPoint;
-        Vector3 localPoint;
-        bool hasDepthPoint = cloud.TryFindClosestPoint(ray, out worldPoint, out localPoint);
-        marker.SetActive(hasDepthPoint);
-        if (hasDepthPoint)
-        {
-            marker.transform.position = worldPoint;
-            lastLocalPoint = localPoint;
-        }
-
-        bool pinching = QuestHands.IsPinching(true);
-        if (pinching && hasDepthPoint)
-        {
-            if (!leftPinchWasActive)
-            {
-                annotations.SendStroke("begin", lastLocalPoint);
-            }
-            else
-            {
-                annotations.SendStroke("point", lastLocalPoint);
-            }
-        }
-        else if (leftPinchWasActive)
-        {
-            annotations.SendStroke("end", lastLocalPoint);
-        }
-
-        leftPinchWasActive = pinching && hasDepthPoint;
-    }
-}
-
-internal sealed class QuestAnnotationEndpoint : MonoBehaviour
-{
-    private readonly object queueLock = new object();
-    private readonly Queue<string> queue = new Queue<string>(32);
-    private readonly Dictionary<string, LineRenderer> lines = new Dictionary<string, LineRenderer>();
-    private UdpClient receiver;
-    private UdpClient sender;
-    private Thread receiveThread;
-    private volatile bool running;
-    private QuestRole role;
     private QuestRelayTransport relay;
-    private Transform traineeCamera;
-    private QuestPointCloudReceiver expertCloud;
     private volatile IPEndPoint remote;
-    private readonly LineRenderer[,] handLines = new LineRenderer[2, 5];
     private bool remoteSupportsHands;
-    private float nextHandSend;
-    private float lastHandFrame = -10f;
-    private static readonly XRHandJointID[,] FingerJoints =
-    {
-        { XRHandJointID.Wrist, XRHandJointID.ThumbMetacarpal, XRHandJointID.ThumbProximal, XRHandJointID.ThumbDistal, XRHandJointID.ThumbTip },
-        { XRHandJointID.Wrist, XRHandJointID.IndexProximal, XRHandJointID.IndexIntermediate, XRHandJointID.IndexDistal, XRHandJointID.IndexTip },
-        { XRHandJointID.Wrist, XRHandJointID.MiddleProximal, XRHandJointID.MiddleIntermediate, XRHandJointID.MiddleDistal, XRHandJointID.MiddleTip },
-        { XRHandJointID.Wrist, XRHandJointID.RingProximal, XRHandJointID.RingIntermediate, XRHandJointID.RingDistal, XRHandJointID.RingTip },
-        { XRHandJointID.Wrist, XRHandJointID.LittleProximal, XRHandJointID.LittleIntermediate, XRHandJointID.LittleDistal, XRHandJointID.LittleTip }
-    };
-    private int nextStrokeId;
-    private string activeStrokeId;
-    private Material lineMaterial;
 
-    public void Configure(QuestRole selectedRole, int listenPort, Transform camera, QuestPointCloudReceiver cloud, QuestRelayTransport relayTransport = null)
+    /// <summary>Raised on the main thread with one JSON packet from the peer.</summary>
+    public event Action<string> PacketReceived;
+
+    public bool IsReady => relay != null ? relay.IsPaired : (remote != null && remoteSupportsHands);
+
+    public void Configure(int listenPort, QuestRelayTransport relayTransport = null)
     {
-        role = selectedRole;
-        traineeCamera = camera;
-        expertCloud = cloud;
         relay = relayTransport;
         if (relay != null)
         {
-            relay.HandsReceived += ReceiveRelayedHands;
-            relay.ConnectionChanged += ClearRelayedHands;
+            relay.HandsReceived += Enqueue;
             return;
         }
         sender = new UdpClient();
@@ -2045,284 +2374,66 @@ internal sealed class QuestAnnotationEndpoint : MonoBehaviour
         receiveThread.Start();
     }
 
-    public void SetExpertCloud(QuestPointCloudReceiver cloud)
-    {
-        expertCloud = cloud;
-    }
-
     public void SetRemote(string host, int port, bool supportsHands)
     {
         remoteSupportsHands = supportsHands;
-        if (string.IsNullOrEmpty(host))
-        {
-            remote = null;
-            return;
-        }
-
-        remote = new IPEndPoint(IPAddress.Parse(host), port);
+        remote = string.IsNullOrEmpty(host) ? null : new IPEndPoint(IPAddress.Parse(host), port);
     }
 
-    private void SendHands()
+    public bool Send(byte[] bytes)
     {
-        if ((relay != null ? !relay.IsPaired : remote == null || !remoteSupportsHands) ||
-            traineeCamera == null || Time.unscaledTime < nextHandSend)
-            return;
-
-        nextHandSend = Time.unscaledTime + 1f / 20f;
-        byte[] bytes = Encoding.UTF8.GetBytes(CaptureHandFrame(traineeCamera));
-        if (relay != null) { relay.SendHands(bytes); return; }
-        try { sender.Send(bytes, bytes.Length, remote); }
-        catch (SocketException) { }
+        if (!IsReady || bytes == null || bytes.Length > MaxPacketBytes) return false;
+        if (relay != null) { relay.SendHands(bytes); return true; }
+        if (sender == null) return false;
+        try { sender.Send(bytes, bytes.Length, remote); return true; }
+        catch (SocketException) { return false; }
     }
 
-    internal static string CaptureHandFrame(Transform eye)
-    {
-        var packet = new AnnotationPacket { action = "hands", joints = new Vector3[50] };
-        Transform trackingSpace = eye.parent;
-        for (int hand = 0; hand < 2; hand++)
-        for (int finger = 0; finger < 5; finger++)
-        {
-            bool tracked = true;
-            int index = hand * 5 + finger;
-            for (int joint = 0; joint < 5; joint++)
-            {
-                if (!QuestHands.TryGetJoint(hand == 0, FingerJoints[finger, joint], out Pose pose))
-                {
-                    tracked = false;
-                    break;
-                }
-
-                Vector3 world = trackingSpace != null ? trackingSpace.TransformPoint(pose.position) : pose.position;
-                packet.joints[index * 5 + joint] = eye.InverseTransformPoint(world);
-            }
-            if (tracked) packet.trackedFingers |= 1 << index;
-        }
-
-        return JsonUtility.ToJson(packet);
-    }
-
-    internal void PlayHandFrame(Transform eye, string json)
-    {
-        traineeCamera = eye;
-        var packet = JsonUtility.FromJson<AnnotationPacket>(json);
-        ShowHands(packet?.joints?.Length == 50 ? packet : null);
-    }
-
-    private void ShowHands(AnnotationPacket packet)
-    {
-        lastHandFrame = Time.unscaledTime;
-        for (int hand = 0; hand < 2; hand++)
-        for (int finger = 0; finger < 5; finger++)
-        {
-            int index = hand * 5 + finger;
-            bool tracked = packet != null && (packet.trackedFingers & (1 << index)) != 0;
-            LineRenderer line = handLines[hand, finger];
-            if (tracked && line == null)
-            {
-                var obj = new GameObject("Expert hand finger");
-                obj.transform.SetParent(traineeCamera, false);
-                line = obj.AddComponent<LineRenderer>();
-                line.useWorldSpace = false;
-                line.sharedMaterial = GetLineMaterial();
-                line.startColor = line.endColor = Color.cyan;
-                line.startWidth = line.endWidth = 0.008f;
-                line.numCapVertices = 4;
-                line.positionCount = 5;
-                handLines[hand, finger] = line;
-            }
-            if (line == null) continue;
-            line.enabled = tracked;
-            if (!tracked) continue;
-            for (int joint = 0; joint < 5; joint++)
-                line.SetPosition(joint, packet.joints[index * 5 + joint]);
-        }
-    }
-
-    public void SendStroke(string action, Vector3 localPoint)
-    {
-        if (remote == null || sender == null)
-        {
-            return;
-        }
-
-        if (action == "begin" || string.IsNullOrEmpty(activeStrokeId))
-        {
-            activeStrokeId = "stroke-" + (++nextStrokeId);
-        }
-
-        AnnotationPacket packet = new AnnotationPacket
-        {
-            id = activeStrokeId,
-            action = action,
-            localPosition = localPoint,
-            color = Color.red,
-            width = 0.012f
-        };
-
-        byte[] bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(packet));
-        sender.Send(bytes, bytes.Length, remote);
-
-        Apply(packet);
-        if (action == "end")
-        {
-            activeStrokeId = null;
-        }
-    }
-
-    private void ReceiveRelayedHands(byte[] bytes)
+    private void Enqueue(byte[] bytes)
     {
         lock (queueLock)
         {
             if (queue.Count >= 32) queue.Dequeue();
-            queue.Enqueue(Encoding.UTF8.GetString(bytes));
-        }
-    }
-
-    private void ClearRelayedHands()
-    {
-        lock (queueLock) queue.Clear();
-        ShowHands(null);
-    }
-
-    private void OnDisable()
-    {
-        if (relay != null)
-        {
-            relay.HandsReceived -= ReceiveRelayedHands;
-            relay.ConnectionChanged -= ClearRelayedHands;
-        }
-        running = false;
-        if (receiver != null)
-        {
-            receiver.Close();
-            receiver = null;
-        }
-
-        if (sender != null)
-        {
-            sender.Close();
-            sender = null;
+            queue.Enqueue(bytes);
         }
     }
 
     private void Update()
     {
-        if (role == QuestRole.Expert) SendHands();
-        if (role == QuestRole.Trainee && ((relay != null ? !relay.IsPaired : remote == null) || Time.unscaledTime - lastHandFrame > 0.35f))
-            ShowHands(null);
-
         while (true)
         {
-            string json;
+            byte[] bytes;
             lock (queueLock)
             {
-                if (queue.Count == 0)
-                {
-                    return;
-                }
-
-                json = queue.Dequeue();
+                if (queue.Count == 0) return;
+                bytes = queue.Dequeue();
             }
-
-            AnnotationPacket packet;
-            try { packet = JsonUtility.FromJson<AnnotationPacket>(json); }
-            catch (ArgumentException) { continue; }
-            if (packet == null || (relay != null ? !relay.IsPaired : remote == null)) continue;
-            if (packet.action == "hands")
-            {
-                if (role == QuestRole.Trainee && traineeCamera != null && packet.joints?.Length == 50)
-                    ShowHands(packet);
-            }
-            else if (!string.IsNullOrEmpty(packet.id))
-                Apply(packet);
+            if (IsReady) PacketReceived?.Invoke(Encoding.UTF8.GetString(bytes));
         }
     }
 
     private void ReceiveLoop()
     {
-        IPEndPoint senderEndpoint = new IPEndPoint(IPAddress.Any, 0);
+        IPEndPoint from = new IPEndPoint(IPAddress.Any, 0);
         while (running)
         {
             try
             {
-                byte[] bytes = receiver.Receive(ref senderEndpoint);
+                byte[] bytes = receiver.Receive(ref from);
                 var peer = remote;
-                if (peer == null || !peer.Address.Equals(senderEndpoint.Address) || bytes.Length > 8192)
-                    continue;
-                lock (queueLock)
-                {
-                    if (queue.Count >= 32) queue.Dequeue();
-                    queue.Enqueue(Encoding.UTF8.GetString(bytes));
-                }
+                if (peer == null || !peer.Address.Equals(from.Address) || bytes.Length > MaxPacketBytes) continue;
+                Enqueue(bytes);
             }
-            catch
-            {
-            }
+            catch { }
         }
     }
 
-    private void Apply(AnnotationPacket packet)
+    private void OnDisable()
     {
-        Vector3 worldPoint = LocalToWorld(packet.localPosition);
-        LineRenderer line;
-        if (!lines.TryGetValue(packet.id, out line) || line == null || packet.action == "begin")
-        {
-            GameObject lineObject = new GameObject("Annotation " + packet.id);
-            line = lineObject.AddComponent<LineRenderer>();
-            line.useWorldSpace = true;
-            line.positionCount = 0;
-            line.startWidth = packet.width;
-            line.endWidth = packet.width;
-            line.numCapVertices = 4;
-            line.numCornerVertices = 4;
-            line.material = GetLineMaterial();
-            line.startColor = packet.color;
-            line.endColor = packet.color;
-            lines[packet.id] = line;
-        }
-
-        int index = line.positionCount;
-        line.positionCount = index + 1;
-        line.SetPosition(index, worldPoint);
-    }
-
-    private Vector3 LocalToWorld(Vector3 localPosition)
-    {
-        if (role == QuestRole.Expert && expertCloud != null)
-        {
-            return expertCloud.CloudRoot.TransformPoint(localPosition);
-        }
-
-        if (traineeCamera != null)
-        {
-            return traineeCamera.TransformPoint(localPosition);
-        }
-
-        return localPosition;
-    }
-
-    private Material GetLineMaterial()
-    {
-        if (lineMaterial != null)
-        {
-            return lineMaterial;
-        }
-
-        Shader shader = Shader.Find("HealLink/Unlit");
-        lineMaterial = new Material(shader != null ? shader : Shader.Find("HealLink/Unlit"));
-        return lineMaterial;
-    }
-
-    [Serializable]
-    private sealed class AnnotationPacket
-    {
-        public string id;
-        public string action;
-        public Vector3 localPosition;
-        public Color color;
-        public float width;
-        public Vector3[] joints;
-        public int trackedFingers;
+        if (relay != null) relay.HandsReceived -= Enqueue;
+        running = false;
+        if (receiver != null) { receiver.Close(); receiver = null; }
+        if (sender != null) { sender.Close(); sender = null; }
     }
 }
 
