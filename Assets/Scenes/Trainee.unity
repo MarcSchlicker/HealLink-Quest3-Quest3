@@ -135,6 +135,7 @@ GameObject:
   - component: {fileID: 9200004}
   - component: {fileID: 9200005}
   - component: {fileID: 9200006}
+  - component: {fileID: 9200008}
   m_Layer: 0
   m_Name: QuestQuest App
   m_TagString: Untagged
@@ -906,6 +907,31 @@ MonoBehaviour:
   _maxFramerate: 60
   TargetMaterial: {fileID: 0}
   _texturePropertyName: 
+--- !u!114 &9200008
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 100000}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8ed9444c92a0e8340a71d70668271b67, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::TraineeStrokeDrawer
+  useLeftHand: 0
+  snapToSurface: 0
+  pressDistance: 0.022
+  moveDistance: 0.03
+  releaseDistance: 0.015
+  releaseDelay: 0.15
+  smoothingTime: 0.08
+  pointSpacing: 0.01
+  lifetimeSeconds: 10
+  lineWidth: 0.003
+  color: {r: 1, g: 0.92156863, b: 0.015686275, a: 1}
+  sendRateHz: 20
+  maxPointsPerPacket: 200
 --- !u!1 &40016804
 GameObject:
   m_ObjectHideFlags: 0

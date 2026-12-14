@@ -152,17 +152,39 @@ public sealed class QuestQuestApp : MonoBehaviour
         voiceChat = gameObject.AddComponent<QuestVoiceChat>();
         voiceChat.Configure(audioPort, true, Relay);
 
+        //if (role == QuestRole.Expert)
+        //{
+        //    var handSender = FindObjectOfType<QuestHandDataSender>(true);
+        //    if (handSender != null) handSender.externalSend = channel.Send;
+        //    else Debug.LogError("Expert scene is missing QuestHandDataSender");
+        //}
+        //else
+        //{
+        //    var handReceiver = FindObjectOfType<QuestHandDataReceiver>(true);
+        //    if (handReceiver != null) channel.PacketReceived += handReceiver.EnqueueExternalPacket;
+        //    else Debug.LogError("Trainee scene is missing QuestHandDataReceiver");
+        //}
+
         if (role == QuestRole.Expert)
         {
             var handSender = FindObjectOfType<QuestHandDataSender>(true);
             if (handSender != null) handSender.externalSend = channel.Send;
             else Debug.LogError("Expert scene is missing QuestHandDataSender");
+
+            if (!TryGetComponent(out TraineeStrokeOverlay overlay))
+                overlay = gameObject.AddComponent<TraineeStrokeOverlay>();
+            overlay.Configure(handSender);
+            channel.PacketReceived += overlay.OnPacket;
         }
         else
         {
             var handReceiver = FindObjectOfType<QuestHandDataReceiver>(true);
             if (handReceiver != null) channel.PacketReceived += handReceiver.EnqueueExternalPacket;
             else Debug.LogError("Trainee scene is missing QuestHandDataReceiver");
+
+            if (!TryGetComponent(out TraineeStrokeDrawer drawer))
+                drawer = gameObject.AddComponent<TraineeStrokeDrawer>();
+            drawer.Configure(channel.Send, handReceiver, xrCamera.transform);
         }
 
         //voiceChat = gameObject.AddComponent<QuestVoiceChat>();

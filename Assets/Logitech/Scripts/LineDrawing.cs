@@ -50,6 +50,8 @@ public class LineDrawing : MonoBehaviour
     private Vector3 _previousLinePoint;
     private const float _minDistanceBetweenLinePoints = 0.0005f;
 
+    public float lifetimeSeconds = 10f;
+
     private void StartNewLine()
     {
         var gameObject = new GameObject("line");
@@ -69,6 +71,7 @@ public class LineDrawing : MonoBehaviour
         _currentLine.receiveShadows = false;
         _lines.Add(gameObject);
         _previousLinePoint = new Vector3(0, 0, 0);
+        Destroy(gameObject, lifetimeSeconds);
     }
 
     private void TriggerHaptics()

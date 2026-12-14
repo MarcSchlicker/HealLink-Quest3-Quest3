@@ -63,6 +63,7 @@ public sealed class QuestHandDataReceiver : MonoBehaviour
     public Color fallbackStrokeColor = Color.red;
     public float fallbackStrokeWidth = 0.01f;
     public bool useSenderStrokeStyle = true;
+    public float remoteStrokeLifetimeSeconds = 10f;
 
     [Header("Packet queue")]
     public int maxQueuedPackets = 120;
@@ -232,12 +233,47 @@ public sealed class QuestHandDataReceiver : MonoBehaviour
             processed++;
         }
         if (handsShown && SecondsSinceLastPacket > handTimeoutSeconds) HideAllHands();
+        CleanupExpiredRemoteStrokes();
     }
 
     /// <summary>Call after changing colour / alpha / brightness at runtime.</summary>
     public void RefreshStyle()
     {
         ApplyRemoteHandStyle();
+    }
+
+    private void CleanupExpiredRemoteStrokes()
+    {
+        float lifetime = Mathf.Max(0.1f, remoteStrokeLifetimeSeconds);
+        float now = Time.unscaledTime;
+
+        List<string> expired = new List<string>();
+
+        foreach (var pair in remoteStrokes)
+        {
+            RemoteStroke stroke = pair.Value;
+
+            if (stroke == null ||
+                now - stroke.LastTouched >= lifetime)
+            {
+                expired.Add(pair.Key);
+            }
+        }
+
+        foreach (string key in expired)
+        {
+            RemoteStroke stroke = remoteStrokes[key];
+
+            if (stroke != null)
+            {
+                stroke.Destroy();
+
+                activeRemoteStrokeKeys.Remove(stroke.SourceId);
+                completedRemoteStrokeSources.Remove(stroke.SourceId);
+            }
+
+            remoteStrokes.Remove(key);
+        }
     }
 
     // ---------------------------------------------------------------- audio
@@ -628,7 +664,7 @@ public sealed class QuestHandDataReceiver : MonoBehaviour
 
         completedRemoteStrokeSources.Remove(sourceId);
         string key = CreateUniqueStrokeKey(sourceId);
-        RemoteStroke stroke = CreateRemoteStroke(key, e);
+        RemoteStroke stroke = CreateRemoteStroke(key, e, sourceId);
         remoteStrokes[key] = stroke;
         activeRemoteStrokeKeys[sourceId] = key;
         stroke.Append(worldPoint);
@@ -756,13 +792,13 @@ public sealed class QuestHandDataReceiver : MonoBehaviour
         }
 
         key = CreateUniqueStrokeKey(sourceId);
-        stroke = CreateRemoteStroke(key, e);
+        stroke = CreateRemoteStroke(key, e, sourceId);
         remoteStrokes[key] = stroke;
         activeRemoteStrokeKeys[sourceId] = key;
         return stroke;
     }
 
-    private RemoteStroke CreateRemoteStroke(string key, StrokeEvent e)
+    private RemoteStroke CreateRemoteStroke(string key, StrokeEvent e, string sourceId)
     {
         GameObject go = new GameObject("RemoteQuestStroke_" + key);
         Transform parent = GetRemoteStrokeRoot();
@@ -780,7 +816,7 @@ public sealed class QuestHandDataReceiver : MonoBehaviour
 
         Color color = (useSenderStrokeStyle && e != null && e.color.a > 0.001f) ? e.color : fallbackStrokeColor;
         float width = (useSenderStrokeStyle && e != null && e.width > 0.0001f) ? e.width : fallbackStrokeWidth;
-        return new RemoteStroke(go, line, color, width);
+        return new RemoteStroke(go, line, color, width, sourceId);
     }
 
     private Transform GetRemoteStrokeRoot()
@@ -1089,15 +1125,20 @@ public sealed class QuestHandDataReceiver : MonoBehaviour
         private readonly List<Vector3> points = new List<Vector3>(64);
         private readonly Color color;
         private readonly float width;
+        public string SourceId { get; private set; }
+        public float LastTouched { get; private set; }
 
         public bool IsComplete { get; private set; }
 
-        public RemoteStroke(GameObject gameObject, LineRenderer line, Color color, float width)
+        public RemoteStroke( GameObject gameObject, LineRenderer line, Color color, float width, string sourceId)
         {
             this.gameObject = gameObject;
             this.line = line;
             this.color = color;
             this.width = Mathf.Max(0.0001f, width);
+
+            SourceId = sourceId;
+            LastTouched = Time.unscaledTime;
 
             if (line != null)
             {
@@ -1111,12 +1152,23 @@ public sealed class QuestHandDataReceiver : MonoBehaviour
         public void Append(Vector3 p)
         {
             if (IsComplete) return;
-            if (points.Count > 0 && Vector3.Distance(points[points.Count - 1], p) < 0.0001f) return;
+
+            LastTouched = Time.unscaledTime;
+
+            if (points.Count > 0 &&
+                Vector3.Distance(points[points.Count - 1], p) < 0.0001f)
+                return;
+
             points.Add(p);
             UpdateLine();
         }
 
-        public void Complete() { IsComplete = true; UpdateLine(); }
+        public void Complete()
+        {
+            IsComplete = true;
+            LastTouched = Time.unscaledTime;
+            UpdateLine();
+        }
 
         public void Destroy()
         {

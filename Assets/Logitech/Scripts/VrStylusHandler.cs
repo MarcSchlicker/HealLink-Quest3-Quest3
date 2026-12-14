@@ -9,6 +9,9 @@ public class VrStylusHandler : StylusHandler
     [SerializeField] private GameObject _cluster_middle;
     [SerializeField] private GameObject _cluster_back;
 
+    [SerializeField] private GameObject _left_hand_visual;
+    [SerializeField] private GameObject _right_hand_visual;
+
     [SerializeField] private GameObject _left_touch_controller;
     [SerializeField] private GameObject _right_touch_controller;
 
@@ -39,6 +42,16 @@ public class VrStylusHandler : StylusHandler
         bool stylusIsOnRightHand = rightDevice.Contains("logitech");
         _stylus.isActive = stylusIsOnLeftHand || stylusIsOnRightHand;
         _stylus.isOnRightHand = stylusIsOnRightHand;
+
+        // Hide the visual of the hand that holds the stylus
+        SetHandVisible(_left_hand_visual, !stylusIsOnLeftHand);
+        SetHandVisible(_right_hand_visual, !stylusIsOnRightHand);
+
+        if (!_stylus.isActive)
+        {
+            _stylus.positionIsTracked = false;
+            return;
+        }
         if (!_stylus.isActive)
         {
             _stylus.positionIsTracked = false;
@@ -65,6 +78,17 @@ public class VrStylusHandler : StylusHandler
         {
             _stylus.positionIsTracked = false;
         }
+    }
+
+    private void SetHandVisible(GameObject hand, bool visible)
+    {
+        if (!hand) return;
+
+        var meshRenderer = hand.GetComponent<OVRMeshRenderer>();
+        var skinned = hand.GetComponent<SkinnedMeshRenderer>();
+
+        if (meshRenderer) meshRenderer.enabled = visible;
+        if (skinned) skinned.enabled = visible;
     }
 
     void Update()

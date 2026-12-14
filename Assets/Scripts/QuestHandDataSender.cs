@@ -94,6 +94,7 @@ public sealed class QuestHandDataSender : MonoBehaviour
     private bool stylusTipDown;
     private bool currentSourceIsStylus;
     private bool strokeSourceWasStylus;
+    private float lastQuestStrokePointTime;
 
     [Header("Debug")]
     public bool logPackets = false;
@@ -211,6 +212,7 @@ public sealed class QuestHandDataSender : MonoBehaviour
         }
 
         UpdateLeftPinchStroke();
+        UpdateQuestStrokePreviewLifetime();
 
         float interval = sendRateHz > 0f ? 1f / sendRateHz : 0f;
         if (interval > 0f && Time.unscaledTime < nextSendTime) return;
@@ -369,9 +371,44 @@ public sealed class QuestHandDataSender : MonoBehaviour
         packet.strokeEvents = strokeEventQueue.Count > 0 ? strokeEventQueue.ToArray() : null;
     }
 
+    private bool HandHoldsStylus(bool isLeft)
+    {
+        if (!useStylusForStroke || stylusHandler == null) return false;
+
+        var s = stylusHandler.CurrentState;
+        if (!s.isActive) return false;
+
+        return isLeft ? !s.isOnRightHand : s.isOnRightHand;
+    }
+
+    private void UpdateQuestStrokePreviewLifetime()
+    {
+        if (string.IsNullOrEmpty(activeStrokeId))
+            return;
+
+        float lifetime = Mathf.Max(0.1f, questStrokeLifetimeSeconds);
+
+        if (Time.unscaledTime - lastQuestStrokePointTime < lifetime)
+            return;
+
+        // Remove the local preview immediately.
+        if (activeQuestStrokeLine != null)
+        {
+            GameObject strokeObject = activeQuestStrokeLine.gameObject;
+            activeQuestStrokeLine = null;
+
+            if (strokeObject != null)
+                Destroy(strokeObject);
+        }
+
+        // End the stale stroke so a new one can begin.
+        EndActiveLeftPinchStroke();
+    }
+
     private void AddHandFrame(string handedness, OVRHand hand, OVRSkeleton skeleton)
     {
-        bool isTracked = IsHandTracked(hand, skeleton);
+        bool isLeft = handedness == "Left";
+        bool isTracked = IsHandTracked(hand, skeleton) && !HandHoldsStylus(isLeft);
         if (!isTracked && !sendUntrackedFrames) return;
 
         HandFrame frame = new HandFrame();
@@ -777,6 +814,7 @@ public sealed class QuestHandDataSender : MonoBehaviour
         nextStrokeId++;
         currentQuestStrokePoints.Clear();
         currentQuestStrokePoints.Add(ToPreviewSpace(worldPoint));
+        lastQuestStrokePointTime = Time.unscaledTime;
         QueueStrokeEvent("begin");
 
         if (showQuestStrokePreview && (!currentSourceIsStylus || showPreviewForStylus))
@@ -799,6 +837,7 @@ public sealed class QuestHandDataSender : MonoBehaviour
         }
 
         currentQuestStrokePoints.Add(previewPoint);
+        lastQuestStrokePointTime = Time.unscaledTime;
         QueueStrokeEvent("point");
         UpdateQuestStrokePreview();
     }
