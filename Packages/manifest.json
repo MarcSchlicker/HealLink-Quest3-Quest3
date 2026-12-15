@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "com.microsoft.mixedreality.webrtc": "file:com.microsoft.mixedreality.webrtc",
     "com.meta.xr.sdk.all": "201.0.0",
     "com.meta.xr.sdk.core": "201.0.0",
     "com.unity.ide.rider": "3.0.39",

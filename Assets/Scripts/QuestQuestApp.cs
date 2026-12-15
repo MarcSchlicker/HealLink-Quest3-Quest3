@@ -57,6 +57,9 @@ public sealed class QuestQuestApp : MonoBehaviour
     [SerializeField] private GameObject roleSelectionRoot;
     private PassthroughFrameSender videoSender;
     private PassthroughFrameReceiver videoReceiver;
+    [SerializeField] private bool useWebRtcAudio = true;
+    private WebRtcAudioPeer webRtcAudio;
+    private string webRtcHost;
 
     private void Awake()
     {
@@ -149,8 +152,21 @@ public sealed class QuestQuestApp : MonoBehaviour
         channel = gameObject.AddComponent<QuestDataChannel>();
         channel.Configure(annotationPort, Relay);
 
-        voiceChat = gameObject.AddComponent<QuestVoiceChat>();
-        voiceChat.Configure(audioPort, true, Relay);
+
+        if (Relay == null && useWebRtcAudio)
+        {
+            webRtcAudio = gameObject.AddComponent<WebRtcAudioPeer>();
+            webRtcAudio.startupDelaySeconds = 0.75f;
+        }
+        else
+        {
+            voiceChat = gameObject.AddComponent<QuestVoiceChat>();
+            voiceChat.Configure(audioPort, true, Relay);
+        }
+
+
+        //voiceChat = gameObject.AddComponent<QuestVoiceChat>();
+        //voiceChat.Configure(audioPort, true, Relay);
 
         //if (role == QuestRole.Expert)
         //{
@@ -200,12 +216,27 @@ public sealed class QuestQuestApp : MonoBehaviour
         if (channel != null)
         {
             channel.SetRemote(peer != null ? peer.host : null, peer != null ? peer.annotationPort : 0, peer != null && peer.supportsHands);
+            if (webRtcAudio != null) UpdateWebRtc(peer);
         }
 
         if (voiceChat != null)
         {
             voiceChat.SetRemote(peer != null ? peer.host : null, peer != null ? peer.audioPort : 0);
         }
+    }
+
+    private void UpdateWebRtc(QuestPeer peer)
+    {
+        string host = peer != null ? peer.host : null;
+        if (host == webRtcHost) return;
+        webRtcHost = host;
+        webRtcAudio.StopPeer();
+        if (string.IsNullOrEmpty(host)) return;
+
+        bool offerer = selectedRole == QuestRole.Expert; // any fixed rule works, as long as one side offers
+        webRtcAudio.ConfigureAndStart(offerer, host,
+            offerer ? 5077 : 5076,   // local signaling port
+            offerer ? 5076 : 5077);  // remote signaling port
     }
 
     private void UpdateStatusText()
@@ -224,7 +255,13 @@ public sealed class QuestQuestApp : MonoBehaviour
         bool viewing = selectedRole == QuestRole.Expert && videoReceiver != null && videoReceiver.HasRecentFrame;
         statusText.gameObject.SetActive(!viewing);
         statusText.text = sharing ? "Sharing headset view" : roleText + "\n" + peerText;
-        if (voiceChat != null && !sharing) statusText.text += "\n" + voiceChat.Status;
+        if (!sharing)
+        {
+            if (voiceChat != null) statusText.text += "\n" + voiceChat.Status;
+            else if (webRtcAudio != null)
+                statusText.text += webRtcAudio.IsConnected ? "\nVoice: WebRTC connected" : "\nVoice: WebRTC connecting...";
+        }
+        //if (voiceChat != null && !sharing) statusText.text += "\n" + voiceChat.Status;
 
         //var video = GetComponent<QuestCameraStream>();
         //bool viewing = selectedRole == QuestRole.Expert && video != null && video.HasRecentFrame;

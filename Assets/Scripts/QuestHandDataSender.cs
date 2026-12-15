@@ -212,7 +212,7 @@ public sealed class QuestHandDataSender : MonoBehaviour
         }
 
         UpdateLeftPinchStroke();
-        UpdateQuestStrokePreviewLifetime();
+        //UpdateQuestStrokePreviewLifetime();
 
         float interval = sendRateHz > 0f ? 1f / sendRateHz : 0f;
         if (interval > 0f && Time.unscaledTime < nextSendTime) return;
@@ -383,26 +383,27 @@ public sealed class QuestHandDataSender : MonoBehaviour
 
     private void UpdateQuestStrokePreviewLifetime()
     {
-        if (string.IsNullOrEmpty(activeStrokeId))
-            return;
+        return;
+        //if (string.IsNullOrEmpty(activeStrokeId))
+        //    return;
 
-        float lifetime = Mathf.Max(0.1f, questStrokeLifetimeSeconds);
+        //float lifetime = Mathf.Max(0.1f, questStrokeLifetimeSeconds);
 
-        if (Time.unscaledTime - lastQuestStrokePointTime < lifetime)
-            return;
+        //if (Time.unscaledTime - lastQuestStrokePointTime < lifetime)
+        //    return;
 
-        // Remove the local preview immediately.
-        if (activeQuestStrokeLine != null)
-        {
-            GameObject strokeObject = activeQuestStrokeLine.gameObject;
-            activeQuestStrokeLine = null;
+        //// Remove the local preview immediately.
+        //if (activeQuestStrokeLine != null)
+        //{
+        //    GameObject strokeObject = activeQuestStrokeLine.gameObject;
+        //    activeQuestStrokeLine = null;
 
-            if (strokeObject != null)
-                Destroy(strokeObject);
-        }
+        //    if (strokeObject != null)
+        //        Destroy(strokeObject);
+        //}
 
-        // End the stale stroke so a new one can begin.
-        EndActiveLeftPinchStroke();
+        //// End the stale stroke so a new one can begin.
+        //EndActiveLeftPinchStroke();
     }
 
     private void AddHandFrame(string handedness, OVRHand hand, OVRSkeleton skeleton)
@@ -993,11 +994,12 @@ public sealed class QuestHandDataSender : MonoBehaviour
 
     private void FinishActiveStrokePreview()
     {
-        if (activeQuestStrokeLine == null) return;
+        //if (activeQuestStrokeLine == null) return;
 
-        GameObject strokeObject = activeQuestStrokeLine.gameObject;
+        //GameObject strokeObject = activeQuestStrokeLine.gameObject;
+        //activeQuestStrokeLine = null;
+        //if (strokeObject != null) Destroy(strokeObject, questStrokeLifetimeSeconds);
         activeQuestStrokeLine = null;
-        if (strokeObject != null) Destroy(strokeObject, questStrokeLifetimeSeconds);
     }
 
     // ---------------------------------------------------------------- left hand at depth preview
